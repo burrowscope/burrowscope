@@ -79,9 +79,17 @@ Alternatively **Open a saved scan (.json)** or **Explore with demo data**.
 
 ## The screen
 
-- **Top bar** — the row filter, **Refresh** (live connections),
-  **Export all to Excel**, **Save scan** (JSON), and **Disconnect/Close**.
-  Pro features appear here with a **Pro** tag (see *BurrowScope Pro*).
+- **Top bar** — the row filter (in a view), a **Refresh** icon (live
+  connections), **Compare…**, and two buttons with menus:
+  - **Export to Excel** downloads every view as one workbook at once; its
+    arrow opens the other downloads: the **CSV of this view** (in a view)
+    and **Save scan** (JSON, to open later).
+  - **⋯** holds Refresh and **Close scan** (or **Disconnect**); Quit is in
+    the footer.
+
+  Pro features appear in these places with a **Pro** tag (see
+  *BurrowScope Pro*). On a phone the buttons show icons only, and the
+  filter gets its own row in a view.
 - **Sidebar** — **Overview**, then collapsible groups (collapsed by
   default): Compute, Storage, Network, Health & hygiene, Compliance, and
   **BurrowScope** (the live log). The group you're working in opens

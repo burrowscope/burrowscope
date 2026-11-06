@@ -155,9 +155,14 @@ vCenters in `Inventory.Sources`, and each top-level object names its own in
 can also add a `connect` node (the connect screen); the app host gives them
 `h`, `svg` (chart SVG), `call`, `download` and the app's dialogs.
 
-Without an extension, the top bar shows Pro features as placeholders with a
-**Pro** tag (`PRO_FEATURES` in `app.js`); an extension's action with the same
-key replaces one.
+An extension's `actions` are either top-bar buttons (`{key, node}`) or menu
+items (`{key, place, label, sub, icon, run}`, `place` being `export`, the
+Export menu, or `more`, the "⋯" menu). The free app builds the menus
+(`menuButton()` in `app.js`: keyboard, Escape, click outside), so items
+render like its own. Without an extension, the top bar and menus show Pro
+features as placeholders with a **Pro** tag in the same places
+(`PRO_FEATURES` in `app.js`); an extension's action with the same key
+replaces one.
 
 ## Container
 
