@@ -90,7 +90,7 @@ with the documented lockdown flags. See [container.md](container.md).
   reset).
 - `app` — `-container` is refused outside a container; other addresses
   than loopback are refused.
-- `internal/export` — CSV formula neutralization (numbers stay numbers),
+- `export` — CSV formula neutralization (numbers stay numbers),
   XLSX well-formed with no formula elements, Excel's cell and row limits,
   sheet names.
 - `internal/browser` — only loopback http(s) URLs reach the OS launcher,
@@ -144,7 +144,7 @@ get tight.
 ## Conventions
 
 - Standard layout: `cmd/` for the binary, public packages for what another
-  edition imports (`app`, `edition`, `inventory`, `report`, `demo`),
+  edition imports (`app`, `edition`, `inventory`, `report`, `export`, `demo`),
   `internal/` for everything else,
   `web/` for embedded assets, `tools/` for build-time programs, `assets/` and
   `packaging/` for icons and per-OS packaging.

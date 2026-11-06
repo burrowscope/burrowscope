@@ -149,6 +149,12 @@ what it defends against and how.
   address validation, certificate verification with SHA-256 pinning, no way
   to turn TLS checks off. Its sessions are read-only like the loaded scan's.
   An extension that keeps sessions (`edition.Closer`) logs out at shutdown.
+- An extension's command-line commands (`edition.Commander`) run only when
+  the first argument is exactly a command's name, with `edition.Tools`
+  (the same `vsphere.Open` as the server). The free edition has none.
+- `edition.KeepAliver` can keep the Windows app from its idle quit; only the
+  extension decides, and an extension's state can only be changed with the
+  token.
 - Its browser modules are served from `/ext/` (GET only, no data, like the
   app's own files) under the same CSP. The page only imports `/ext/…js`
   paths that `/api/state` lists. The modules build DOM with `h()`.

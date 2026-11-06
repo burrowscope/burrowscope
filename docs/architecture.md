@@ -3,7 +3,7 @@
 ```
 browser (SPA)  ──fetch + Bearer token──▶  internal/server  ──▶  report
      ▲                                       │    │                  ▲
-     │ embedded static files (web/)          │    └─ internal/export │
+     │ embedded static files (web/)          │    └─ export          │
      └───────────────────────────────────────┘                       │
                                             inventory.Inventory ─────┘
                                                   ▲        ▲        ▲
@@ -27,7 +27,7 @@ same, and the report logic is tested without a vCenter.
 | `internal/vsphere` | Read-only collector: login (TLS with optional SHA-256 certificate pinning), one container view, property retrieval per object type |
 | `demo` | Deterministic demo inventory that exercises every view and finding |
 | `report` | Pure functions: inventory → 30 views, row details, findings, overview |
-| `internal/export` | CSV (formula-safe) and a minimal XLSX writer |
+| `export` | CSV (formula-safe) and a minimal XLSX writer |
 | `internal/server` | HTTP API, static file serving, security middleware |
 | `internal/browser` | Opens the default browser per OS without a shell |
 | `internal/logbuf` | slog handler that keeps the last 5,000 log lines (all levels) for the live log, and passes lines on to the terminal at its own level |
@@ -138,6 +138,13 @@ several vCenters):
 - `edition.Rescanner`: Refresh calls `Rescan` after rescanning the loaded
   scan, before the report is rebuilt, while the server is busy.
 - `edition.Closer`: `Close` runs at shutdown (e.g. to log out).
+
+An extension can also add command-line commands (`edition.Commander`):
+`burrowscope <name> …` runs the command instead of the app, with
+`edition.Tools` (a `Connect` like the server's, and a logger); `-help` lists
+them. `edition.KeepAliver` keeps the app from its idle quit (e.g. while
+schedules exist). The `export` package (CSV, XLSX) is public so commands can
+write the app's exports.
 
 `Host.Connect` signs in with the connect form's checks and returns an
 `edition.Session` (`Scan`, `Logout`); `Host.WriteConnectError` answers like
