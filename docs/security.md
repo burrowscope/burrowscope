@@ -152,6 +152,26 @@ what it defends against and how.
 - An extension's command-line commands (`edition.Commander`) run only when
   the first argument is exactly a command's name, with `edition.Tools`
   (the same `vsphere.Open` as the server). The free edition has none.
+- Network mode (`edition.Network`, Pro only) replaces the loopback listener
+  and the private link with the extension's HTTPS listener and a sign-in:
+  - Only `/api/auth`, `/api/login` and the static files answer before
+    sign-in; `/api/session` (the launch code) isn't routed, and `/api/quit`
+    is refused. The Host and Origin checks use the configured names.
+  - Session tokens are 256-bit, compared in constant time, and end after
+    12 h, 1 h idle, sign-out, or a change to the account (`Stamp`: password
+    changed or account removed). At most 20 per user and 1000 in all.
+  - Failed sign-ins are counted before the password is checked (so a burst
+    of parallel guesses can't slip past) and limited per address (an IPv6
+    /64 counts as one), per name and address (5 in 15 min) and per name from
+    anywhere (50), so a stranger can't easily lock someone out. A check that
+    times out in the queue answers 503 and doesn't count. The failure table
+    evicts its oldest entry rather than stop recording.
+  - Names are printable ASCII (no case-folding aliases); the log names an
+    account only if it exists, since people type passwords into the name
+    field. The sign-in body has a 10 s read deadline, and an unauthenticated
+    request's connection is closed rather than drained.
+  - HSTS is sent unless the certificate is self-signed (so a renewed one can
+    still be accepted). Proxy headers are not trusted for the client address.
 - `edition.KeepAliver` can keep the Windows app from its idle quit; only the
   extension decides, and an extension's state can only be changed with the
   token.

@@ -146,6 +146,18 @@ them. `edition.KeepAliver` keeps the app from its idle quit (e.g. while
 schedules exist). The `export` package (CSV, XLSX) is public so commands can
 write the app's exports.
 
+An extension can also run BurrowScope as a network service
+(`edition.Network`): when its `NetworkMode` returns a `NetworkConfig`, the
+program serves on that HTTPS listener instead of loopback, with no private
+link, browser or Quit. People sign in with a username and password
+(`POST /api/login`, checked by `Authenticate`) and get a session token used
+like the link's; `GET /api/auth` tells the page which screen to show
+("link" or "login") and the edition's name. Everyone signed in shares one
+workspace (the open scan); `/api/state` lists who is signed in. Sessions end
+after 12 h, after 1 h idle, at sign-out, or when the account's `Stamp`
+changes (password changed or account removed). `app.Run` runs the program
+under a service manager, which stops it by cancelling the context.
+
 `Host.Connect` signs in with the connect form's checks and returns an
 `edition.Session` (`Scan`, `Logout`); `Host.WriteConnectError` answers like
 the connect form (400 for bad input, certificate details for pinning);
