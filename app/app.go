@@ -62,9 +62,12 @@ type options struct {
 	container bool
 }
 
-func parseFlags(args []string, stderr io.Writer) (options, error) {
+func parseFlags(ed edition.Edition, args []string, stderr io.Writer) (options, error) {
 	var o options
 	fs := flag.NewFlagSet("burrowscope", flag.ContinueOnError)
+	if f, ok := ed.Ext.(edition.Flagger); ok {
+		f.Flags(fs)
+	}
 	fs.SetOutput(stderr)
 	fs.StringVar(&o.addr, "addr", defaultAddr, "loopback address to listen on (127.0.0.1, ::1 or localhost, with port)")
 	fs.BoolVar(&o.noBrowser, "no-browser", false, "do not open a web browser; print the link instead")
@@ -82,7 +85,7 @@ func parseFlags(args []string, stderr io.Writer) (options, error) {
 // run starts BurrowScope and blocks until it is told to stop: Ctrl+C, the
 // Quit button, or (without a console) no open page for idleQuit.
 func run(ctx context.Context, ed edition.Edition, args []string, stdout, stderr io.Writer, hasConsole bool) error {
-	opts, err := parseFlags(args, stderr)
+	opts, err := parseFlags(ed, args, stderr)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil

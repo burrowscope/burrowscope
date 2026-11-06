@@ -36,18 +36,11 @@ import (
 
 const (
 	maxConnectBody = 16 << 10
-	maxImportBody  = 256 << 20
+	maxImportBody  = inventory.MaxScanBytes
 	collectTimeout = 15 * time.Minute
 	// filesTimeout bounds listing datastore files, which runs after the
 	// scan has been loaded (see startFileScan).
 	filesTimeout = 30 * time.Minute
-
-	// Caps on imported scans, well above real environments, so a crafted
-	// file cannot make report building (clusters × VMs) run for hours.
-	maxImportVMs      = 200_000
-	maxImportHosts    = 20_000
-	maxImportClusters = 2_000
-	maxImportOther    = 2_000_000
 )
 
 // Config configures a Server.
@@ -507,17 +500,21 @@ func decodeScan(w http.ResponseWriter, r *http.Request) (*inventory.Inventory, b
 	if !decodeJSON(w, r, maxImportBody, &inv) {
 		return nil, false
 	}
-	if inv.SchemaVersion != inventory.SchemaVersion {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("unsupported scan file version %d (expected %d)", inv.SchemaVersion, inventory.SchemaVersion))
-		return nil, false
-	}
-	other := len(inv.ResourcePools) + len(inv.Datastores) + len(inv.DVSwitches) + len(inv.DVPortGroups) + len(inv.Licenses) + len(inv.Files)
-	if len(inv.VMs) > maxImportVMs || len(inv.Hosts) > maxImportHosts || len(inv.Clusters) > maxImportClusters || other > maxImportOther {
-		writeError(w, http.StatusRequestEntityTooLarge, "this scan file is larger than BurrowScope supports")
+	if err := inv.Check(); err != nil {
+		writeScanError(w, err)
 		return nil, false
 	}
 	inv.Source.Kind = inventory.SourceImported
 	return &inv, true
+}
+
+// writeScanError answers a scan that failed inventory.Check.
+func writeScanError(w http.ResponseWriter, err error) {
+	status := http.StatusBadRequest
+	if errors.Is(err, inventory.ErrTooLarge) {
+		status = http.StatusRequestEntityTooLarge
+	}
+	writeError(w, status, err.Error())
 }
 
 func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {

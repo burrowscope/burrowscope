@@ -13,6 +13,7 @@
 package edition
 
 import (
+	"flag"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -51,10 +52,20 @@ type Extension interface {
 	Scripts() []string
 }
 
+// Flagger is an Extension that adds command-line flags. The program calls
+// Flags before parsing, so the flags show in -help.
+type Flagger interface {
+	Flags(fs *flag.FlagSet)
+}
+
 // Host is what the server offers an extension's handlers.
 type Host interface {
 	// Inventory is the loaded scan, or nil.
 	Inventory() *inventory.Inventory
+	// Load replaces the loaded scan with inv, as opening a saved scan does
+	// (any live session is logged out). Check NotBusy first. It refuses a
+	// scan that fails inventory.Check (version, object-count limits).
+	Load(inv *inventory.Inventory) error
 	// Rebuild rebuilds the report (calling Augment) after the extension's
 	// state changed. It returns false if no scan is loaded.
 	Rebuild() bool

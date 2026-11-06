@@ -12,6 +12,8 @@
 //                           { key, node }. A key replaces the free
 //                           edition's "Pro" placeholder with that key.
 //   overviewTop(app)        a node shown above the Overview tiles, or null
+//   connect(app)            a node for the connect screen, under "Open a
+//                           saved scan", or null
 //
 // `app` is what the app shares with them (see appHost in app.js). Modules
 // build DOM with dom.js's h() like the rest of the app: inventory data only

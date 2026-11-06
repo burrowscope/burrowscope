@@ -18,6 +18,13 @@ func (h host) Inventory() *inventory.Inventory {
 	return inv
 }
 
+func (h host) Load(inv *inventory.Inventory) error {
+	if err := inv.Check(); err != nil {
+		return err
+	}
+	h.s.load(inv, nil)
+	return nil
+}
 func (h host) Rebuild() bool                                      { return h.s.rebuild() }
 func (h host) NotBusy(w http.ResponseWriter) bool                 { return h.s.notBusy(w) }
 func (h host) WriteState(w http.ResponseWriter, r *http.Request)  { h.s.handleState(w, r) }

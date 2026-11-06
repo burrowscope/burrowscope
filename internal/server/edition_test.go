@@ -30,6 +30,22 @@ type fakeExt struct {
 }
 
 func (e *fakeExt) Routes(mux *http.ServeMux, h edition.Host) {
+	// load opens a scan from the request as the loaded one (as a history
+	// feature would from disk).
+	mux.HandleFunc("POST /api/ext/load", func(w http.ResponseWriter, r *http.Request) {
+		if !h.NotBusy(w) {
+			return
+		}
+		inv, ok := h.DecodeScan(w, r)
+		if !ok {
+			return
+		}
+		if err := h.Load(inv); err != nil {
+			h.WriteError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		h.WriteState(w, r)
+	})
 	mux.HandleFunc("POST /api/ext/mark", func(w http.ResponseWriter, r *http.Request) {
 		if !h.NotBusy(w) {
 			return
@@ -146,7 +162,7 @@ func TestExtensionHooks(t *testing.T) {
 	if w := do(t, s, req{method: http.MethodPost, path: "/api/ext/mark", body: `{"schemaVersion":7}`}); w.Code != http.StatusBadRequest {
 		t.Errorf("wrong schema: %d, want 400", w.Code)
 	}
-	big := `{"schemaVersion":1,"clusters":[` + strings.TrimSuffix(strings.Repeat(`{},`, maxImportClusters+1), ",") + `]}`
+	big := `{"schemaVersion":1,"clusters":[` + strings.TrimSuffix(strings.Repeat(`{},`, inventory.MaxClusters+1), ",") + `]}`
 	if w := do(t, s, req{method: http.MethodPost, path: "/api/ext/mark", body: big}); w.Code != http.StatusRequestEntityTooLarge {
 		t.Errorf("oversized scan: %d, want 413", w.Code)
 	}
@@ -179,6 +195,27 @@ func TestExtensionHooks(t *testing.T) {
 		t.Errorf("mark while scanning: %d, want 409", w.Code)
 	}
 	s.busy.Store(false)
+
+	// Load replaces the loaded scan and runs Augment on it.
+	w = do(t, s, req{method: http.MethodPost, path: "/api/ext/load", body: `{"schemaVersion":` + itoa(inventory.SchemaVersion) + `,"source":{"server":"from-disk","kind":"imported"}}`})
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"server":"from-disk"`) || !strings.Contains(w.Body.String(), `"loaded":true`) {
+		t.Errorf("load: %d %s", w.Code, w.Body.String())
+	}
+	if w := do(t, s, req{path: "/api/views/marked"}); w.Code != http.StatusOK {
+		t.Errorf("Augment did not run for a loaded scan: %d", w.Code)
+	}
+	// Load applies inventory.Check, so an extension can't load a scan
+	// over the limits (here: one from a newer schema).
+	if w := do(t, s, req{method: http.MethodPost, path: "/api/ext/load", body: `{"schemaVersion":1}`}); w.Code != http.StatusOK {
+		t.Fatalf("load: %d", w.Code)
+	}
+	s.mu.Lock()
+	s.inv.SchemaVersion = 99 // what DecodeScan would have refused, as if from disk
+	inv := s.inv
+	s.mu.Unlock()
+	if err := (host{s}).Load(inv); err == nil {
+		t.Error("Load accepted a scan that fails Check")
+	}
 
 	// Closing the scan resets the extension.
 	do(t, s, req{method: http.MethodPost, path: "/api/disconnect"})

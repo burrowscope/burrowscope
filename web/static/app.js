@@ -100,7 +100,7 @@ async function loadEdition(edition) {
 // appHost is what edition modules may use (see plugins.js).
 const appHost = {
   get info() { return state.info; },
-  call, h, icon, pill, go, busy, toast, handleError, confirmDialog,
+  call, h, svg, icon, pill, go, busy, toast, handleError, confirmDialog, download,
   maxScanFile: MAX_SCAN_FILE,
   // reload fetches the state and reopens the report, e.g. after the
   // edition changed what the report contains.
@@ -503,6 +503,7 @@ function renderConnect() {
         h('div', { class: 'stack-8' },
           h('button', { type: 'button', class: 'btn btn-lg btn-block', onclick: () => fileInput.click() }, icon('upload'), 'Open a saved scan (.json)'),
           fileInput,
+          plugins('connect').map((f) => f(appHost)),
           h('button', { type: 'button', class: 'btn btn-lg btn-block', onclick: onDemo }, 'Explore with demo data'))),
       recents.length ? h('section', { class: 'recents' },
         h('h2', {}, 'Recent'), recents,

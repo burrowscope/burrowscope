@@ -5,9 +5,13 @@ package app
 
 import (
 	"context"
+	"flag"
+	"io"
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/burrowscope/burrowscope/edition"
 )
 
 // -container listens on every interface, so it must not work on a normal
@@ -39,5 +43,23 @@ func TestContainerModeNeedsOptIn(t *testing.T) {
 	t.Setenv(containerEnv, "")
 	if inContainer() {
 		t.Error("inContainer without " + containerEnv + "=1")
+	}
+}
+
+// flaggerExt is an edition extension that adds a flag.
+type flaggerExt struct {
+	edition.Extension
+	dir string
+}
+
+func (f *flaggerExt) Flags(fs *flag.FlagSet) { fs.StringVar(&f.dir, "history-dir", "", "test flag") }
+
+func TestEditionFlags(t *testing.T) {
+	ext := &flaggerExt{}
+	if _, err := parseFlags(edition.Edition{Name: "Test", Ext: ext}, []string{"-history-dir", "/x", "-demo"}, io.Discard); err != nil || ext.dir != "/x" {
+		t.Errorf("edition flag: dir %q, err %v", ext.dir, err)
+	}
+	if _, err := parseFlags(edition.Free(), []string{"-history-dir", "/x"}, io.Discard); err == nil {
+		t.Error("the free edition accepted another edition's flag")
 	}
 }

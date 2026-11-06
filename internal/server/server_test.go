@@ -400,7 +400,7 @@ func TestStateChangesRefusedWhileScanning(t *testing.T) {
 
 func TestImportRejectsOversizedInventories(t *testing.T) {
 	s := newTestServer(t)
-	body := `{"schemaVersion":1,"clusters":[` + strings.TrimSuffix(strings.Repeat(`{},`, maxImportClusters+1), ",") + `]}`
+	body := `{"schemaVersion":1,"clusters":[` + strings.TrimSuffix(strings.Repeat(`{},`, inventory.MaxClusters+1), ",") + `]}`
 	if w := do(t, s, req{method: http.MethodPost, path: "/api/import", body: body}); w.Code != http.StatusRequestEntityTooLarge {
 		t.Errorf("too many clusters: %d, want 413", w.Code)
 	}
