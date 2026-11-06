@@ -13,6 +13,7 @@
 package edition
 
 import (
+	"context"
 	"flag"
 	"io/fs"
 	"log/slog"
@@ -58,6 +59,48 @@ type Flagger interface {
 	Flags(fs *flag.FlagSet)
 }
 
+// Combiner is an Extension that reports on more than the loaded scan,
+// e.g. several vCenters at once. The server builds the report, exports and
+// shows the source from Combine's result; nil or inv itself means just the
+// loaded scan. It runs, like Augment, one rebuild at a time.
+type Combiner interface {
+	Combine(inv *inventory.Inventory) *inventory.Inventory
+}
+
+// Rescanner is an Extension that holds its own live scans: Refresh rescans
+// them too (after the loaded scan, before the report is rebuilt), while
+// the server is busy.
+type Rescanner interface {
+	Rescan(ctx context.Context)
+}
+
+// Closer is an Extension with something to release (e.g. vCenter
+// sessions) when BurrowScope shuts down.
+type Closer interface {
+	Close(ctx context.Context)
+}
+
+// Credentials sign in to a vCenter or ESXi host.
+type Credentials struct {
+	Server   string
+	Username string
+	Password string
+	// Fingerprint pins a certificate this computer does not trust (SHA-256).
+	Fingerprint string
+}
+
+// Session is a read-only vCenter session opened by Host.Connect.
+type Session interface {
+	// Server is the address it is connected to.
+	Server() string
+	// Scan collects the inventory. files, when not nil, lists datastore
+	// files afterwards (it can take many minutes) and returns a copy of the
+	// inventory with them, or nil if ctx was cancelled.
+	Scan(ctx context.Context) (inv *inventory.Inventory, files func(context.Context, *inventory.Inventory) *inventory.Inventory, err error)
+	// Logout ends the session.
+	Logout(ctx context.Context) error
+}
+
 // Host is what the server offers an extension's handlers.
 type Host interface {
 	// Inventory is the loaded scan, or nil.
@@ -66,6 +109,16 @@ type Host interface {
 	// (any live session is logged out). Check NotBusy first. It refuses a
 	// scan that fails inventory.Check (version, object-count limits).
 	Load(inv *inventory.Inventory) error
+	// Connect signs in to a vCenter with the same checks as the connect
+	// form (server address, certificate pinning).
+	Connect(ctx context.Context, cred Credentials) (Session, error)
+	// WriteConnectError answers a failed Connect or Scan the way the
+	// connect form gets it, including an untrusted certificate to pin.
+	WriteConnectError(w http.ResponseWriter, err error)
+	// TryBusy marks the server busy, as a running scan does, so the scan
+	// can't be replaced or closed meanwhile. It returns false if a scan is
+	// already running; otherwise call release when done.
+	TryBusy() (release func(), ok bool)
 	// Rebuild rebuilds the report (calling Augment) after the extension's
 	// state changed. It returns false if no scan is loaded.
 	Rebuild() bool

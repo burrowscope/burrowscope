@@ -85,7 +85,10 @@ type Server struct {
 	mu      sync.RWMutex
 	session *vsphere.Session // nil unless the scan is live
 	inv     *inventory.Inventory
-	rep     *report.Report
+	// shown is what the report shows: inv, or what an edition.Combiner
+	// made of it (e.g. several vCenters). Exports and the source use it.
+	shown *inventory.Inventory
+	rep   *report.Report
 	// rev changes whenever rep is replaced. Row numbers in row-detail
 	// requests belong to one rev, since rows can move between reports.
 	rev uint64
@@ -177,6 +180,9 @@ func (s *Server) Shutdown(ctx context.Context) {
 	s.mu.Unlock()
 	s.endLife()
 	s.Close(ctx)
+	if c, ok := s.edition.Ext.(edition.Closer); ok {
+		c.Close(ctx)
+	}
 }
 
 // Close logs out of any live vSphere session.
@@ -206,7 +212,7 @@ func getOnly(next http.Handler) http.Handler {
 func (s *Server) load(inv *inventory.Inventory, sess *vsphere.Session) {
 	s.buildMu.Lock()
 	defer s.buildMu.Unlock()
-	rep := s.build(inv)
+	rep, view := s.build(inv)
 	s.mu.Lock()
 	if s.closing && sess != nil {
 		// The scan finished after Shutdown already logged out: don't
@@ -218,7 +224,7 @@ func (s *Server) load(inv *inventory.Inventory, sess *vsphere.Session) {
 		return
 	}
 	old := s.session
-	s.inv, s.rep, s.session = inv, rep, sess
+	s.inv, s.shown, s.rep, s.session = inv, view, rep, sess
 	s.rev++
 	s.stopFileScanLocked() // it belongs to the scan being replaced
 	s.mu.Unlock()
@@ -259,9 +265,9 @@ func (s *Server) startFileScan(fs *vsphere.FileScan, inv *inventory.Inventory) {
 		if current != inv {
 			return
 		}
-		rep := s.build(next)
+		rep, view := s.build(next)
 		s.mu.Lock()
-		s.inv, s.rep, s.pending, s.stopFiles = next, rep, nil, nil
+		s.inv, s.shown, s.rep, s.pending, s.stopFiles = next, view, rep, nil, nil
 		s.rev++
 		s.mu.Unlock()
 	}()
@@ -275,14 +281,21 @@ func (s *Server) stopFileScanLocked() {
 	s.pending, s.stopFiles = nil, nil
 }
 
-// build derives the report, plus whatever the edition's extension adds.
-// Callers hold buildMu.
-func (s *Server) build(inv *inventory.Inventory) *report.Report {
-	rep := report.Build(inv, s.now())
-	if ext := s.edition.Ext; ext != nil {
-		ext.Augment(rep, inv)
+// build derives the report, plus whatever the edition's extension adds,
+// and returns it with the inventory it shows (see Server.shown). Callers
+// hold buildMu.
+func (s *Server) build(inv *inventory.Inventory) (*report.Report, *inventory.Inventory) {
+	view := inv
+	if c, ok := s.edition.Ext.(edition.Combiner); ok {
+		if v := c.Combine(inv); v != nil {
+			view = v
+		}
 	}
-	return rep
+	rep := report.Build(view, s.now())
+	if ext := s.edition.Ext; ext != nil {
+		ext.Augment(rep, view)
+	}
+	return rep, view
 }
 
 // rebuild rebuilds the loaded scan's report, e.g. after an extension's
@@ -296,18 +309,18 @@ func (s *Server) rebuild() bool {
 	if inv == nil {
 		return false
 	}
-	rep := s.build(inv)
+	rep, view := s.build(inv)
 	s.mu.Lock()
-	s.rep = rep
+	s.rep, s.shown = rep, view
 	s.rev++
 	s.mu.Unlock()
 	return true
 }
 
-func (s *Server) current() (*inventory.Inventory, *report.Report, *vsphere.Session) {
+func (s *Server) current() (*inventory.Inventory, *vsphere.Session) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.inv, s.rep, s.session
+	return s.inv, s.session
 }
 
 // ---- handlers ----
@@ -333,10 +346,12 @@ type editionInfo struct {
 }
 
 func (s *Server) handleState(w http.ResponseWriter, _ *http.Request) {
-	inv, rep, sess := s.current()
+	s.mu.RLock()
+	view, rep, sess := s.shown, s.rep, s.session
+	s.mu.RUnlock()
 	resp := stateResponse{Version: version.Version, Edition: editionInfo{Name: s.edition.Name}, Busy: s.busy.Load(), Live: sess != nil}
-	if inv != nil {
-		resp.Loaded, resp.Source, resp.ViewCount = true, &inv.Source, len(rep.Views)
+	if view != nil {
+		resp.Loaded, resp.Source, resp.ViewCount = true, &view.Source, len(rep.Views)
 	}
 	if ext := s.edition.Ext; ext != nil {
 		for _, p := range ext.Scripts() {
@@ -379,20 +394,21 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		return vsphere.Connect(ctx, vsphere.Credentials{
 			Server: req.Server, Username: strings.TrimSpace(req.Username), Password: req.Password, Fingerprint: req.Fingerprint,
 		})
-	})
+	}, false)
 }
 
 func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
-	_, _, sess := s.current()
+	_, sess := s.current()
 	if sess == nil {
 		writeError(w, http.StatusConflict, "only a live connection can be refreshed")
 		return
 	}
-	s.collect(w, r, func(context.Context) (*vsphere.Session, error) { return sess, nil })
+	s.collect(w, r, func(context.Context) (*vsphere.Session, error) { return sess, nil }, true)
 }
 
-// collect runs one scan. Only one may run at a time.
-func (s *Server) collect(w http.ResponseWriter, r *http.Request, open func(context.Context) (*vsphere.Session, error)) {
+// collect runs one scan. Only one may run at a time. refresh also rescans
+// what an edition.Rescanner holds, before the report is rebuilt.
+func (s *Server) collect(w http.ResponseWriter, r *http.Request, open func(context.Context) (*vsphere.Session, error), refresh bool) {
 	if !s.busy.CompareAndSwap(false, true) {
 		writeError(w, http.StatusConflict, "a scan is already running")
 		return
@@ -405,24 +421,22 @@ func (s *Server) collect(w http.ResponseWriter, r *http.Request, open func(conte
 	sess, err := open(ctx)
 	if err != nil {
 		s.log.Info("vSphere connect failed", "err", err)
-		var cert *vsphere.UntrustedCertError
-		if errors.As(err, &cert) {
-			writeJSON(w, http.StatusBadGateway, untrustedResponse(cert))
-			return
-		}
-		writeError(w, http.StatusBadGateway, friendlyError(err))
+		writeConnectError(w, err)
 		return
 	}
 	s.log.Info("scanning", "server", sess.Server(), "user", sess.Username())
 	inv, files, err := sess.Collect(ctx, s.log)
 	if err != nil {
 		s.log.Warn("scan failed", "server", sess.Server(), "err", err)
-		_, _, cur := s.current()
+		_, cur := s.current()
 		if cur != sess {
 			_ = sess.Logout(context.WithoutCancel(ctx))
 		}
 		writeError(w, http.StatusBadGateway, friendlyError(err))
 		return
+	}
+	if rs, ok := s.edition.Ext.(edition.Rescanner); ok && refresh {
+		rs.Rescan(ctx)
 	}
 	s.load(inv, sess)
 	if files != nil {
@@ -459,6 +473,22 @@ func untrustedResponse(c *vsphere.UntrustedCertError) untrustedCertResponse {
 		Host: c.Host, Fingerprint: c.Fingerprint, Subject: c.Subject, Issuer: c.Issuer,
 		NotAfter: c.NotAfter.UTC().Format("2006-01-02"), Expired: time.Now().After(c.NotAfter), Changed: c.Changed,
 	}}
+}
+
+// writeConnectError answers a failed connect or scan: an untrusted
+// certificate for the user to check and pin, or a friendly message.
+func writeConnectError(w http.ResponseWriter, err error) {
+	var input inputError
+	if errors.As(err, &input) {
+		writeError(w, http.StatusBadRequest, input.Error())
+		return
+	}
+	var cert *vsphere.UntrustedCertError
+	if errors.As(err, &cert) {
+		writeJSON(w, http.StatusBadGateway, untrustedResponse(cert))
+		return
+	}
+	writeError(w, http.StatusBadGateway, friendlyError(err))
 }
 
 func friendlyError(err error) string {
@@ -504,7 +534,7 @@ func decodeScan(w http.ResponseWriter, r *http.Request) (*inventory.Inventory, b
 		writeScanError(w, err)
 		return nil, false
 	}
-	inv.Source.Kind = inventory.SourceImported
+	inv.MarkImported()
 	return &inv, true
 }
 
@@ -543,7 +573,7 @@ func (s *Server) unload() {
 	s.buildMu.Lock()
 	defer s.buildMu.Unlock()
 	s.mu.Lock()
-	s.inv, s.rep = nil, nil
+	s.inv, s.shown, s.rep = nil, nil, nil
 	s.rev++
 	s.mu.Unlock()
 	if ext := s.edition.Ext; ext != nil {
@@ -551,8 +581,12 @@ func (s *Server) unload() {
 	}
 }
 
+// report returns the inventory the report shows (see Server.shown) and the
+// report, or writes 409 when no scan is loaded.
 func (s *Server) report(w http.ResponseWriter) (*inventory.Inventory, *report.Report, bool) {
-	inv, rep, _ := s.current()
+	s.mu.RLock()
+	inv, rep := s.shown, s.rep
+	s.mu.RUnlock()
 	if rep == nil {
 		writeError(w, http.StatusConflict, "no scan loaded")
 		return nil, nil, false

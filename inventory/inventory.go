@@ -29,6 +29,11 @@ type Inventory struct {
 	Licenses      []License       `json:"licenses"`
 	Files         []DatastoreFile `json:"files"`
 
+	// Sources lists the scans a combined scan was made from, one per
+	// vCenter, and objects name theirs in Origin (Source.InstanceID, or
+	// Source.Server when there is none). Empty for a scan of one vCenter.
+	Sources []Source `json:"sources,omitempty"`
+
 	// NotCollected lists report view IDs the collector did not gather, so the
 	// UI can say "not collected" instead of showing a misleading empty table.
 	NotCollected []string `json:"notCollected,omitempty"`
@@ -63,6 +68,9 @@ type Source struct {
 
 // VM is a virtual machine or template.
 type VM struct {
+	// Origin names the vCenter this came from in a combined scan (see
+	// Inventory.Sources); empty in a scan of one vCenter.
+	Origin        string    `json:"origin,omitempty"`
 	Name          string    `json:"name"`
 	MoRef         string    `json:"moref"`
 	UUID          string    `json:"uuid"`
@@ -183,6 +191,9 @@ type MediaDevice struct {
 
 // Host is an ESXi host.
 type Host struct {
+	// Origin names the vCenter this came from in a combined scan (see
+	// Inventory.Sources); empty in a scan of one vCenter.
+	Origin          string    `json:"origin,omitempty"`
 	Name            string    `json:"name"`
 	MoRef           string    `json:"moref"`
 	Cluster         string    `json:"cluster"`
@@ -283,6 +294,9 @@ type Multipath struct {
 
 // Cluster is a vSphere cluster.
 type Cluster struct {
+	// Origin names the vCenter this came from in a combined scan (see
+	// Inventory.Sources); empty in a scan of one vCenter.
+	Origin         string `json:"origin,omitempty"`
 	Name           string `json:"name"`
 	MoRef          string `json:"moref"`
 	HAEnabled      bool   `json:"haEnabled"`
@@ -299,6 +313,9 @@ type Cluster struct {
 
 // ResourcePool is a resource pool (or vApp).
 type ResourcePool struct {
+	// Origin names the vCenter this came from in a combined scan (see
+	// Inventory.Sources); empty in a scan of one vCenter.
+	Origin            string `json:"origin,omitempty"`
 	Name              string `json:"name"`
 	Path              string `json:"path"`
 	Cluster           string `json:"cluster"`
@@ -315,6 +332,9 @@ type ResourcePool struct {
 
 // Datastore is a datastore.
 type Datastore struct {
+	// Origin names the vCenter this came from in a combined scan (see
+	// Inventory.Sources); empty in a scan of one vCenter.
+	Origin           string   `json:"origin,omitempty"`
 	Name             string   `json:"name"`
 	MoRef            string   `json:"moref"`
 	Type             string   `json:"type"`
@@ -336,6 +356,9 @@ func (d Datastore) ProvisionedBytes() int64 {
 
 // DVSwitch is a distributed virtual switch.
 type DVSwitch struct {
+	// Origin names the vCenter this came from in a combined scan (see
+	// Inventory.Sources); empty in a scan of one vCenter.
+	Origin     string `json:"origin,omitempty"`
 	Name       string `json:"name"`
 	Version    string `json:"version"`
 	Vendor     string `json:"vendor"`
@@ -349,6 +372,9 @@ type DVSwitch struct {
 
 // DVPortGroup is a distributed port group.
 type DVPortGroup struct {
+	// Origin names the vCenter this came from in a combined scan (see
+	// Inventory.Sources); empty in a scan of one vCenter.
+	Origin  string `json:"origin,omitempty"`
 	Name    string `json:"name"`
 	Switch  string `json:"switch"`
 	VLAN    string `json:"vlan"`
@@ -360,6 +386,9 @@ type DVPortGroup struct {
 // License is one license key. Keys are masked at collection time and the
 // full key never enters the inventory.
 type License struct {
+	// Origin names the vCenter this came from in a combined scan (see
+	// Inventory.Sources); empty in a scan of one vCenter.
+	Origin     string    `json:"origin,omitempty"`
 	Name       string    `json:"name"`
 	MaskedKey  string    `json:"maskedKey"`
 	EditionKey string    `json:"editionKey"`
@@ -371,6 +400,9 @@ type License struct {
 
 // DatastoreFile is a file found on a datastore.
 type DatastoreFile struct {
+	// Origin names the vCenter this came from in a combined scan (see
+	// Inventory.Sources); empty in a scan of one vCenter.
+	Origin    string    `json:"origin,omitempty"`
 	Datastore string    `json:"datastore"`
 	Path      string    `json:"path"`
 	Type      string    `json:"type"`

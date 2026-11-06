@@ -247,8 +247,8 @@ func TestDemoFlowAndExports(t *testing.T) {
 	if w := do(t, s, req{method: http.MethodPost, path: "/api/import", body: saved}); w.Code != http.StatusOK {
 		t.Fatalf("import: %d %s", w.Code, w.Body.String())
 	}
-	_, _, sess := s.current()
-	inv, _, _ := s.current()
+	_, sess := s.current()
+	inv, _ := s.current()
 	if sess != nil || inv.Source.Kind != inventory.SourceImported || len(inv.VMs) == 0 {
 		t.Errorf("after import: kind=%q vms=%d live=%v", inv.Source.Kind, len(inv.VMs), sess != nil)
 	}
@@ -493,7 +493,7 @@ func TestShutdownCancelsScans(t *testing.T) {
 	if w := do(t, s, req{method: http.MethodPost, path: "/api/connect", body: body}); w.Code == http.StatusOK {
 		t.Errorf("connect after shutdown succeeded: %s", w.Body.String())
 	}
-	if _, _, sess := s.current(); sess != nil {
+	if _, sess := s.current(); sess != nil {
 		t.Error("a vCenter session was kept after shutdown")
 	}
 }
