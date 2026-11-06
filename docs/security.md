@@ -143,7 +143,8 @@ what it defends against and how.
   they get the Host, Origin, `Sec-Fetch-Site`, JSON-body and token checks
   like every other route. Scan files it reads go through
   `Host.DecodeScan`: the same size, `SchemaVersion` and object-count caps
-  as an import.
+  as an import (`inventory.Check`). A scan it loads from elsewhere (Pro's
+  history on disk) goes through `Host.Load`, which applies the same check.
 - Its browser modules are served from `/ext/` (GET only, no data, like the
   app's own files) under the same CSP. The page only imports `/ext/…js`
   paths that `/api/state` lists. The modules build DOM with `h()`.

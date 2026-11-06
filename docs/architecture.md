@@ -127,7 +127,11 @@ that reason; everything else stays in `internal/`. An `edition.Extension`:
   app.
 
 The server calls the extension through `edition.Host`: the loaded scan,
-`Rebuild`, the busy check, and `DecodeScan` (the import checks).
+`Load` (open a scan the extension has, e.g. from a history), `Rebuild`, the
+busy check, and `DecodeScan` (the import checks). An extension that also
+implements `edition.Flagger` adds command-line flags. In the page, plug-ins
+can also add a `connect` node (the connect screen); the app host gives them
+`h`, `svg` (chart SVG), `call`, `download` and the app's dialogs.
 
 Without an extension, the top bar shows Pro features as placeholders with a
 **Pro** tag (`PRO_FEATURES` in `app.js`); an extension's action with the same
