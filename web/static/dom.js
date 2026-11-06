@@ -63,6 +63,16 @@ const ICONS = {
   log: ['M4 6h16', 'M4 12h10', 'M4 18h13'],
   top: ['M12 19V6', 'm6 11 6-6 6 6'],
   power: ['M12 3v9', 'M6.3 7.3a8 8 0 1 0 11.4 0'],
+  caret: ['m6 9 6 6 6-6'],
+  more: ['M5 12h.01', 'M12 12h.01', 'M19 12h.01'],
+  compare: ['M8 3v14', 'm4 13 4 4 4-4', 'M16 21V7', 'm12 11 4-4 4 4'],
+  history: ['M3 12a9 9 0 1 0 3-6.7', 'M3 4v5h5', 'M12 8v4l3 2'],
+  server: ['M4 5h16v6H4z', 'M4 13h9v6H4z', 'M18 14v6', 'M15 17h6'],
+  calendar: ['M4 6h16v14H4z', 'M4 10h16', 'M8 3v4', 'M16 3v4'],
+  report: ['M6 3h9l4 4v14H6z', 'M14 3v5h5', 'M9 13h7', 'M9 17h5'],
+  table: ['M4 5h16v14H4z', 'M4 10h16', 'M10 10v9'],
+  save: ['M5 4h11l3 3v13H5z', 'M8 4v5h7', 'M8 20v-6h8v6'],
+  exit: ['M14 4h5v16h-5', 'M10 8l-4 4 4 4', 'M6 12h11'],
 };
 
 const SVGNS = 'http://www.w3.org/2000/svg';

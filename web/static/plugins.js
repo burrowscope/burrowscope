@@ -8,9 +8,17 @@
 //
 //   groups: ['Name', ...]   sidebar groups to show first, for the views
 //                           the edition adds to the report
-//   actions(app)            buttons for the top bar; return an array of
-//                           { key, node }. A key replaces the free
-//                           edition's "Pro" placeholder with that key.
+//   actions(app)            the edition's actions; return an array of
+//                             { key, node }       a top-bar button, or
+//                             { key, place, label, sub, icon, run }
+//                                                 a menu item: place
+//                                                 'export' (the Export
+//                                                 menu) or 'more' (the
+//                                                 "⋯" menu); icon is a
+//                                                 name from dom.js's set;
+//                                                 run() is called on click.
+//                           A key replaces the free edition's "Pro"
+//                           placeholder with that key.
 //   overviewTop(app)        a node shown above the Overview tiles, or null
 //   connect(app)            a node for the connect screen, under "Open a
 //                           saved scan", or null

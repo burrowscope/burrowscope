@@ -78,7 +78,8 @@ test('the live log shows the recorded lines', async () => {
 test('actions that need a server are refused with an in-app notice', async () => {
   await page.goto(base);
   await page.waitForSelector('text=Needs attention');
-  await page.locator('.actions').getByRole('button', { name: 'Close', exact: true }).click();
+  await page.click('.topbar .more-btn');
+  await page.click('.menu .mi:has-text("Close scan")');
   await page.click('dialog.confirm[open] .confirm-ok');
   await page.waitForSelector('.toast');
   assert.match(await page.textContent('.toast'), /demo/i);

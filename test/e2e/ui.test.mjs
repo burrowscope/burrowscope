@@ -207,6 +207,19 @@ test('the free edition shows Pro features as placeholders that explain themselve
   const cmp = await fetch(origin + '/api/compare', { method: 'POST', headers, body: '{}' });
   assert.deepEqual({ edition: st.edition, compare: cmp.status }, { edition: { name: 'Free' }, compare: 404 });
   assert.match(await page.textContent('.footer'), /^BurrowScope \S/);
+  // The other Pro features sit in the menus with a Pro tag, and explain themselves.
+  await page.click('.topbar .more-btn');
+  for (const f of ['History…', 'Add vCenter…', 'Schedules…']) {
+    assert.equal(await page.locator(`.menu .mi.is-pro:has-text("${f}") .pro-tag`).count(), 1, f);
+  }
+  await page.click('.menu .mi:has-text("Schedules…")');
+  await page.waitForSelector('dialog[open] #pro-title:has-text("Scheduled scans")');
+  await page.keyboard.press('Escape');
+  await page.click('.topbar .split-caret');
+  assert.equal(await page.locator('.menu .mi.is-pro:has-text("Report…")').count(), 1);
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.menu', { state: 'hidden' });
+  assert.equal(await page.title(), 'BurrowScope');
 });
 
 test('the overview is a dashboard: tiles, gauges, host load and bars that open their views', async () => {
@@ -335,7 +348,8 @@ test('hostile inventory text renders as text, never markup', async () => {
 });
 
 test('Close asks in an in-page dialog; Cancel and Escape keep the scan', async () => {
-  const close = page.locator('.actions').getByRole('button', { name: 'Close', exact: true });
+  // Close scan is in the "More" menu.
+  const close = { click: async () => { await page.click('.topbar .more-btn'); await page.click('.menu .mi:has-text("Close scan")'); } };
   await close.click();
   const dlg = page.locator('dialog.confirm[open]');
   await dlg.waitFor();
@@ -350,7 +364,41 @@ test('Close asks in an in-page dialog; Cancel and Escape keep the scan', async (
   await page.keyboard.press('Escape');
   await dlg.waitFor({ state: 'detached' });
   assert.ok(await page.isVisible('.detail:not([hidden])'), 'Escape in the dialog leaves the detail panel open');
-  assert.ok(await close.isVisible(), 'scan still open');
+  assert.ok(await page.isVisible('.topbar .more-btn'), 'scan still open');
+});
+
+test('the top bar: Export menu downloads, the More menu works by keyboard', async () => {
+  await page.click('.nav-home');
+  await page.waitForSelector('.kpis');
+  // One row: the bar is no taller than its controls.
+  const bar = await page.locator('.topbar').boundingBox();
+  assert.ok(bar.height < 70, 'top bar wraps: ' + bar.height + 'px');
+  // Export to Excel downloads at once; the menu holds the other downloads.
+  const [xlsx] = await Promise.all([page.waitForEvent('download'), page.click('.btn-split > .btn-primary')]);
+  assert.match(xlsx.suggestedFilename(), /-all-.*\.xlsx$/);
+  await page.click('.topbar .split-caret');
+  assert.equal(await page.locator('.menu .mi:has-text("CSV of this view")').count(), 0, 'no CSV on the Overview');
+  const [json] = await Promise.all([page.waitForEvent('download'), page.click('.menu .mi:has-text("Save scan")')]);
+  assert.match(json.suggestedFilename(), /-scan-.*\.json$/);
+  // In a view, the menu offers that view's CSV.
+  await page.evaluate(() => { location.hash = '#/view/vms'; });
+  await page.waitForSelector('.view-head h1:has-text("Virtual machines")');
+  await page.click('.topbar .split-caret');
+  const [csv] = await Promise.all([page.waitForEvent('download'), page.click('.menu .mi:has-text("CSV of this view")')]);
+  assert.match(csv.suggestedFilename(), /-vms-.*\.csv$/);
+  // Keyboard: open, arrow down, Escape closes and gives focus back.
+  await page.focus('.topbar .more-btn');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('.menu:not([hidden])');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.menu', { state: 'hidden' });
+  assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('more-btn')), true);
+  // A click elsewhere closes a menu too.
+  await page.click('.topbar .more-btn');
+  await page.click('h1');
+  await page.waitForSelector('.menu', { state: 'hidden' });
+  assert.equal(await page.getAttribute('.topbar .more-btn', 'aria-expanded'), 'false');
 });
 
 test('no console errors, page errors or dialogs so far', () => {
@@ -389,3 +437,4 @@ test('Quit stops BurrowScope', async () => {
   await waitFor(() => server.exitCode !== null, 'server process to exit');
   assert.equal(server.exitCode, 0);
 });
+

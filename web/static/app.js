@@ -30,9 +30,18 @@ const LOG_TONES = { __proto__: null, DEBUG: 'muted', INFO: 'ok', WARN: 'warn', E
 // Features of BurrowScope Pro, shown in the free edition as placeholders.
 // An edition module that registers an action with the same key replaces it.
 const PRO_SITE = 'burrowscope.com';
+// place: 'bar' (a top-bar button), 'export' or 'more' (a menu item).
 const PRO_FEATURES = [
-  { key: 'compare', label: 'Compare…', title: 'Compare scans',
+  { key: 'compare', place: 'bar', icon: 'compare', label: 'Compare…', title: 'Compare scans',
     text: 'Compare this scan with earlier saved scans to see what was added, removed or changed.' },
+  { key: 'report', place: 'export', icon: 'report', label: 'Report…', sub: 'Print-ready summary for managers and audits',
+    title: 'A report for managers and audits', text: 'One print-ready HTML file: summary, risks, capacity and compliance.' },
+  { key: 'history', place: 'more', icon: 'history', label: 'History…', sub: 'Scans kept on this computer',
+    title: 'Scan history and trends', text: 'Keep every scan and watch VMs, storage and findings change over time.' },
+  { key: 'vcenters', place: 'more', icon: 'server', label: 'Add vCenter…', sub: 'Up to 10 in one report',
+    title: 'Several vCenters in one report', text: 'Put up to 10 vCenters side by side in one report.' },
+  { key: 'schedules', place: 'more', icon: 'calendar', label: 'Schedules…', sub: 'Scans that run on their own',
+    title: 'Scheduled scans', text: 'Scan and export hourly, daily or weekly while BurrowScope is open.' },
 ];
 
 const TASKS = [
@@ -73,6 +82,7 @@ async function start() {
     signedIn = true;
     startHeartbeat();
     state.info = await api.state();
+    document.title = productName(); // e.g. "BurrowScope Pro" in the browser tab
     await loadEdition(state.info.edition);
     if (state.info.loaded) {
       await openReport();
@@ -261,6 +271,65 @@ function confirmDialog({ title, message, confirmLabel }) {
   });
 }
 
+// menuButton is a button that opens a menu of items: { label, sub, icon,
+// run, pro } entries, { header } and { sep } (null entries are skipped).
+// items is a function, so the menu reflects the moment it opens (e.g. the
+// view shown). Escape, a click elsewhere or Tab closes it; arrow keys move
+// between items.
+function menuButton({ class: cls, label, content, items }) {
+  const list = h('div', { class: 'menu', role: 'menu', hidden: true, 'aria-label': label });
+  const btn = h('button', { type: 'button', class: cls, title: label, 'aria-label': label, 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: () => (list.hidden ? open() : close()) }, content);
+  const wrap = h('div', { class: 'menu-wrap' }, btn, list);
+  const entries = () => [...list.querySelectorAll('.mi')];
+  function open() {
+    closeMenus();
+    const nodes = items().filter(Boolean).map((it) => {
+      if (it.sep) return h('div', { class: 'menu-sep', role: 'separator' });
+      if (it.header) return h('div', { class: 'menu-h' }, it.header);
+      return h('button', { type: 'button', class: 'mi' + (it.pro ? ' is-pro' : ''), role: 'menuitem', tabindex: '-1',
+        onclick: () => { close(); it.run?.(); } },
+      it.icon ? icon(it.icon) : null,
+      h('span', { class: 'mi-text' }, it.label, it.sub ? h('span', { class: 'mi-sub' }, it.sub) : null),
+      it.pro ? h('span', { class: 'pro-tag' }, 'Pro') : null);
+    });
+    mount(list, nodes);
+    list.hidden = false;
+    btn.setAttribute('aria-expanded', 'true');
+    openMenu = close;
+    entries()[0]?.focus();
+  }
+  function close(refocus) {
+    if (list.hidden) return;
+    list.hidden = true;
+    btn.setAttribute('aria-expanded', 'false');
+    if (openMenu === close) openMenu = null;
+    if (refocus) btn.focus();
+  }
+  list.addEventListener('keydown', (e) => {
+    const all = entries();
+    const i = all.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      all[(i + (e.key === 'ArrowDown' ? 1 : -1) + all.length) % all.length]?.focus();
+    } else if (e.key === 'Home' || e.key === 'End') {
+      e.preventDefault();
+      all[e.key === 'Home' ? 0 : all.length - 1]?.focus();
+    } else if (e.key === 'Escape') {
+      e.stopPropagation(); // not the detail panel underneath
+      close(true);
+    } else if (e.key === 'Tab') {
+      close();
+    }
+  });
+  return wrap;
+}
+
+let openMenu = null; // closes the menu that is open, if any
+function closeMenus() { openMenu?.(); }
+document.addEventListener('click', (e) => {
+  if (openMenu && !e.target.closest?.('.menu-wrap')) closeMenus();
+});
+
 // proDialog explains a BurrowScope Pro feature in the free edition.
 function proDialog(feature) {
   const close = () => { dlg.close(); dlg.remove(); };
@@ -290,9 +359,15 @@ function pill(text, tone) {
   return cls ? h('span', { class: 'pill ' + cls }, text) : text;
 }
 
+// productName is "BurrowScope", plus the edition's name unless it's Free.
+function productName() {
+  const edition = state.info?.edition?.name;
+  return edition && edition !== 'Free' ? 'BurrowScope ' + edition : 'BurrowScope';
+}
+
 function footer() {
   return h('footer', { class: 'footer' },
-    h('span', {}, ['BurrowScope', state.info?.edition?.name === 'Free' ? '' : state.info?.edition?.name, state.info?.version].filter(Boolean).join(' ')),
+    h('span', {}, [productName(), state.info?.version].filter(Boolean).join(' ')),
     h('span', { class: 'mono' }, 'Served locally at ' + location.origin),
     h('div', { class: 'footer-actions' },
       signedIn ? h('button', { type: 'button', class: 'quit-btn', onclick: onQuit }, icon('power', 15), 'Quit') : null,
@@ -533,17 +608,51 @@ function renderApp() {
     oninput: (e) => { state.navQuery = e.target.value; renderNav(); },
   });
 
+  // The bar: the edition's buttons (Compare), one Export button whose menu
+  // holds every download, and a "⋯" menu for the rest. Pro features the
+  // edition doesn't have show in their places with a Pro tag.
   const extra = plugins('actions').flatMap((f) => f(appHost) || []);
-  const teasers = PRO_FEATURES.filter((f) => !extra.some((a) => a.key === f.key))
-    .map((f) => h('button', { type: 'button', class: 'btn', title: f.title + ' (BurrowScope Pro)', onclick: () => proDialog(f) },
-      f.label, h('span', { class: 'pro-tag' }, 'Pro')));
+  const missing = PRO_FEATURES.filter((f) => !extra.some((a) => a.key === f.key));
+  const items = (place) => [
+    ...extra.filter((a) => a.place === place && !a.node).map((a) => ({ label: a.label, sub: a.sub, icon: a.icon, run: () => a.run?.() })),
+    ...missing.filter((f) => f.place === place).map((f) => ({ label: f.label, sub: f.sub, icon: f.icon, pro: true, run: () => proDialog(f) })),
+  ];
+  const exportXLSX = () => run(() => download('/api/export/xlsx'));
+  const exportMenu = menuButton({
+    class: 'btn btn-primary split-caret', label: 'More ways to export', content: icon('caret', 16),
+    items: () => [
+      { header: 'Take it with you' },
+      { label: 'Excel workbook', sub: 'Every view, one sheet each (.xlsx)', icon: 'table', run: exportXLSX },
+      state.route.name === 'view' && state.current?.collected
+        ? { label: 'CSV of this view', sub: 'Every row of ' + state.current.label, icon: 'download', run: () => run(() => download('/api/export/csv/' + encodeURIComponent(state.current.id))) }
+        : null,
+      ...items('export'),
+      { sep: true },
+      { label: 'Save scan', sub: 'A .json file to open in BurrowScope later', icon: 'save', run: () => run(() => download('/api/export/json')) },
+    ],
+  });
+  const moreMenu = menuButton({
+    class: 'btn more-btn', label: 'More', content: icon('more', 20),
+    items: () => {
+      const scans = items('more');
+      return [
+        info.live ? { label: 'Refresh', sub: 'Scan ' + src.server + ' again', icon: 'refresh', run: onRefresh } : null,
+        scans.length ? { header: 'Scans' } : null,
+        ...scans,
+        { sep: true },
+        { label: info.live ? 'Disconnect' : 'Close scan', sub: 'Back to the connect screen. Quit is in the footer.', icon: 'exit', run: onDisconnect },
+      ];
+    },
+  });
   const actions = h('div', { class: 'actions' },
-    info.live ? h('button', { type: 'button', class: 'btn', onclick: onRefresh }, icon('refresh'), 'Refresh') : null,
-    extra.map((a) => a.node),
-    teasers,
-    h('button', { type: 'button', class: 'btn btn-primary', onclick: () => run(() => download('/api/export/xlsx')) }, icon('download'), 'Export all to Excel'),
-    h('button', { type: 'button', class: 'btn', onclick: () => run(() => download('/api/export/json')) }, 'Save scan'),
-    h('button', { type: 'button', class: 'btn', onclick: onDisconnect }, info.live ? 'Disconnect' : 'Close'));
+    info.live ? h('button', { type: 'button', class: 'icon-btn', title: 'Refresh: scan ' + src.server + ' again', 'aria-label': 'Refresh', onclick: onRefresh }, icon('refresh')) : null,
+    extra.filter((a) => a.node).map((a) => a.node),
+    missing.filter((f) => f.place === 'bar').map((f) => h('button', { type: 'button', class: 'btn', title: f.title + ' (BurrowScope Pro)', onclick: () => proDialog(f) },
+      f.icon ? icon(f.icon) : null, h('span', { class: 'lbl' }, f.label), h('span', { class: 'pro-tag' }, 'Pro'))),
+    h('div', { class: 'btn-split' },
+      h('button', { type: 'button', class: 'btn btn-primary', onclick: exportXLSX, title: 'Every view, one sheet each' }, icon('download'), h('span', { class: 'lbl' }, 'Export to Excel')),
+      exportMenu),
+    moreMenu);
 
   const filterBox = h('label', { class: 'search' }, icon('search'), filter);
   const nav = h('div', { class: 'nav-groups' });
