@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"strconv"
 	"time"
+
+	"github.com/burrowscope/burrowscope/edition"
 )
 
 // Endpoints about BurrowScope itself rather than the scan: the live log,
@@ -69,7 +71,11 @@ func (s *Server) WatchIdle(ctx context.Context, idle time.Duration, quit func())
 			listing := s.pending != nil
 			s.mu.RUnlock()
 			since := s.now().Sub(time.Unix(0, s.lastSeen.Load()))
-			if s.busy.Load() || listing || since <= idle {
+			keep := false
+			if k, ok := s.edition.Ext.(edition.KeepAliver); ok {
+				keep = k.KeepRunning()
+			}
+			if s.busy.Load() || listing || keep || since <= idle {
 				strikes = 0
 				continue
 			}

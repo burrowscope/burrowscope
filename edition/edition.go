@@ -14,10 +14,13 @@ package edition
 
 import (
 	"context"
+	"errors"
 	"flag"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/burrowscope/burrowscope/inventory"
 	"github.com/burrowscope/burrowscope/report"
@@ -78,6 +81,68 @@ type Rescanner interface {
 // sessions) when BurrowScope shuts down.
 type Closer interface {
 	Close(ctx context.Context)
+}
+
+// Commander is an Extension with command-line commands of its own:
+// "burrowscope <name> ..." runs Command.Run instead of the app.
+type Commander interface {
+	Commands() []Command
+}
+
+// Command is one command-line command.
+type Command struct {
+	Name    string
+	Summary string // one line for the usage message
+	// Run runs the command with its own arguments and returns the exit
+	// code. ctx is cancelled on Ctrl+C.
+	Run func(ctx context.Context, tools Tools, args []string, stdout, stderr io.Writer) int
+}
+
+// Tools are what the program offers a command (there is no server).
+type Tools struct {
+	// Connect signs in to a vCenter with the same checks as the connect
+	// form (server address, certificate verification and pinning).
+	Connect func(ctx context.Context, cred Credentials) (Session, error)
+	// Log is the program's logger (stderr).
+	Log *slog.Logger
+}
+
+// KeepAliver is an Extension that may need BurrowScope to keep running
+// with no page open (e.g. scheduled scans). Without a terminal, the app
+// otherwise quits a few minutes after its last page closes.
+type KeepAliver interface {
+	KeepRunning() bool
+}
+
+// InputError is a request the user can fix (e.g. a malformed server
+// address), as opposed to a failure to reach the vCenter.
+type InputError struct{ Err error }
+
+func (e InputError) Error() string { return e.Err.Error() }
+func (e InputError) Unwrap() error { return e.Err }
+
+// Certificate is a vCenter certificate this computer does not trust,
+// carried by the error Connect returns (see UntrustedCertificate), so the
+// user can check its fingerprint and pin it. Its text fields come from the
+// server and are untrusted.
+type Certificate struct {
+	Host        string
+	Fingerprint string // SHA-256, "AB:CD:…"
+	Subject     string
+	Issuer      string
+	NotAfter    time.Time
+	// Changed is set when a different certificate was pinned.
+	Changed bool
+}
+
+// UntrustedCertificate returns the certificate a Connect error is about,
+// if the error is that the certificate is not trusted.
+func UntrustedCertificate(err error) (Certificate, bool) {
+	var c interface{ Certificate() Certificate }
+	if errors.As(err, &c) {
+		return c.Certificate(), true
+	}
+	return Certificate{}, false
 }
 
 // Credentials sign in to a vCenter or ESXi host.

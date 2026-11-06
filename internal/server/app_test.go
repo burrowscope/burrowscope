@@ -12,11 +12,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
 
 	"github.com/burrowscope/burrowscope/internal/logbuf"
+
+	"github.com/burrowscope/burrowscope/edition"
 )
 
 func TestLogsPingAndQuit(t *testing.T) {
@@ -111,5 +114,42 @@ func TestWatchIdleQuitsOnlyWhenIdleAndNotScanning(t *testing.T) {
 	case <-quit:
 	case <-time.After(2 * time.Second):
 		t.Fatal("did not quit once idle")
+	}
+}
+
+// keepExt is an extension that may keep BurrowScope running (schedules).
+type keepExt struct {
+	fakeExt
+	keep atomic.Bool
+}
+
+func (k *keepExt) KeepRunning() bool { return k.keep.Load() }
+
+func TestWatchIdleStaysWhileTheEditionNeedsIt(t *testing.T) {
+	var mu sync.Mutex
+	clock := time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)
+	now := func() time.Time { mu.Lock(); defer mu.Unlock(); return clock }
+	ext := &keepExt{}
+	ext.keep.Store(true)
+	s := New(Config{Port: testPort, Token: testToken, Static: fstest.MapFS{}, Log: slog.New(slog.DiscardHandler), Now: now,
+		Edition: edition.Edition{Name: "Test", Ext: ext}})
+	quit := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go s.WatchIdle(ctx, 40*time.Millisecond, func() { close(quit) })
+
+	mu.Lock()
+	clock = clock.Add(time.Hour)
+	mu.Unlock()
+	select {
+	case <-quit:
+		t.Fatal("quit while the edition needs to keep running")
+	case <-time.After(150 * time.Millisecond):
+	}
+	ext.keep.Store(false)
+	select {
+	case <-quit:
+	case <-time.After(2 * time.Second):
+		t.Fatal("did not quit once the edition let go")
 	}
 }

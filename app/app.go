@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -26,6 +27,7 @@ import (
 	"github.com/burrowscope/burrowscope/internal/logbuf"
 	"github.com/burrowscope/burrowscope/internal/server"
 	"github.com/burrowscope/burrowscope/internal/version"
+	"github.com/burrowscope/burrowscope/internal/vsphere"
 	"github.com/burrowscope/burrowscope/web"
 )
 
@@ -41,6 +43,10 @@ const (
 func Main(ed edition.Edition) int {
 	hasConsole := attachConsole()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	if cmd, ok := command(ed, os.Args[1:]); ok {
+		defer stop()
+		return runCommand(ctx, cmd, os.Args[2:], os.Stdout, os.Stderr)
+	}
 	err := run(ctx, ed, os.Args[1:], os.Stdout, os.Stderr, hasConsole)
 	stop()
 	if err != nil {
@@ -76,7 +82,14 @@ func parseFlags(ed edition.Edition, args []string, stderr io.Writer) (options, e
 	fs.BoolVar(&o.version, "version", false, "print the version and exit")
 	fs.BoolVar(&o.container, "container", false, "run inside a container: listen on all of the container's interfaces at the -addr port, and don't open a browser (refused outside a container)")
 	fs.Usage = func() {
-		fmt.Fprintf(stderr, "Usage: burrowscope [flags]\n\nStarts BurrowScope and opens it in your default browser.\n\nFlags:\n")
+		fmt.Fprintf(stderr, "Usage: burrowscope [flags]\n\nStarts BurrowScope and opens it in your default browser.\n")
+		if c, ok := ed.Ext.(edition.Commander); ok {
+			fmt.Fprintf(stderr, "\nCommands (burrowscope <command> -help for theirs):\n")
+			for _, cmd := range c.Commands() {
+				fmt.Fprintf(stderr, "  %-10s %s\n", cmd.Name, cmd.Summary)
+			}
+		}
+		fmt.Fprintf(stderr, "\nFlags:\n")
 		fs.PrintDefaults()
 	}
 	return o, fs.Parse(args)
@@ -274,4 +287,31 @@ func inContainer() bool {
 		}
 	}
 	return false
+}
+
+// command finds the edition command args names ("burrowscope scan ..."),
+// if the first argument is not a flag.
+func command(ed edition.Edition, args []string) (edition.Command, bool) {
+	c, ok := ed.Ext.(edition.Commander)
+	if !ok || len(args) == 0 || strings.HasPrefix(args[0], "-") {
+		return edition.Command{}, false
+	}
+	for _, cmd := range c.Commands() {
+		if cmd.Name == args[0] {
+			return cmd, true
+		}
+	}
+	return edition.Command{}, false
+}
+
+// runCommand runs an edition command with the program's tools.
+func runCommand(ctx context.Context, cmd edition.Command, args []string, stdout, stderr io.Writer) int {
+	log := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	tools := edition.Tools{
+		Connect: func(ctx context.Context, cred edition.Credentials) (edition.Session, error) {
+			return vsphere.Open(ctx, cred, log)
+		},
+		Log: log,
+	}
+	return cmd.Run(ctx, tools, args, stdout, stderr)
 }

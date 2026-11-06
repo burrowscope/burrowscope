@@ -26,7 +26,7 @@ import (
 
 	"github.com/burrowscope/burrowscope/demo"
 	"github.com/burrowscope/burrowscope/edition"
-	"github.com/burrowscope/burrowscope/internal/export"
+	"github.com/burrowscope/burrowscope/export"
 	"github.com/burrowscope/burrowscope/internal/logbuf"
 	"github.com/burrowscope/burrowscope/internal/version"
 	"github.com/burrowscope/burrowscope/internal/vsphere"
@@ -478,7 +478,7 @@ func untrustedResponse(c *vsphere.UntrustedCertError) untrustedCertResponse {
 // writeConnectError answers a failed connect or scan: an untrusted
 // certificate for the user to check and pin, or a friendly message.
 func writeConnectError(w http.ResponseWriter, err error) {
-	var input inputError
+	var input edition.InputError
 	if errors.As(err, &input) {
 		writeError(w, http.StatusBadRequest, input.Error())
 		return
