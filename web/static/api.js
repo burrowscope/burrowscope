@@ -1,0 +1,114 @@
+// SPDX-FileCopyrightText: 2026 Brandon Honeycutt
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+// API client. Every call carries the per-run bearer token; there are no
+// cookies, so other sites (and other servers on this machine) never see it.
+// The token lives in sessionStorage: it survives reloads of this tab but is
+// not written to the browser profile for longer than the tab is open.
+
+const TOKEN_KEY = 'burrowscope.token';
+const TOKEN_RE = /^[A-Za-z0-9_-]{32,128}$/;
+
+export class AuthError extends Error {}
+
+let token = null;
+
+function store(t) {
+  token = t;
+  try { sessionStorage.setItem(TOKEN_KEY, t); } catch { /* storage blocked: keep it in memory */ }
+}
+
+/**
+ * Get the API token. The browser is launched with a one-time #boot= code,
+ * which is exchanged for the token; the terminal link carries #token=
+ * directly. Either way the secret is removed from the address bar.
+ * Throws AuthError with the server's message if the code is refused.
+ */
+export async function initToken() {
+  const m = location.hash.match(/^#(boot|token)=([A-Za-z0-9_-]+)$/);
+  if (m) {
+    history.replaceState(null, '', location.pathname + location.search);
+    if (!TOKEN_RE.test(m[2])) throw new AuthError('This link is not valid.');
+    if (m[1] === 'token') {
+      store(m[2]);
+      return true;
+    }
+    const res = await fetch('/api/session', {
+      method: 'POST', credentials: 'omit', cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ boot: m[2] }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok || typeof body.token !== 'string' || !TOKEN_RE.test(body.token)) {
+      forgetToken();
+      throw new AuthError(body.error || 'This link is not valid.');
+    }
+    store(body.token);
+    return true;
+  }
+  try { token = sessionStorage.getItem(TOKEN_KEY); } catch { token = null; }
+  return token != null && TOKEN_RE.test(token);
+}
+
+function forgetToken() {
+  token = null;
+  try { sessionStorage.removeItem(TOKEN_KEY); } catch { /* ignore */ }
+}
+
+async function request(method, path, body, raw = false) {
+  const headers = { Authorization: 'Bearer ' + token };
+  const init = { method, headers, credentials: 'omit', cache: 'no-store' };
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    init.body = typeof body === 'string' ? body : JSON.stringify(body);
+  }
+  const res = await fetch(path, init);
+  if (res.status === 401) {
+    forgetToken();
+    throw new AuthError('signed out');
+  }
+  if (!res.ok) {
+    let body = {};
+    try { body = await res.json(); } catch { /* not JSON */ }
+    const err = new Error(body.error || res.status + ' ' + res.statusText);
+    err.status = res.status;
+    // An untrusted vCenter certificate, for the user to check and pin.
+    if (body.certificate) err.certificate = body.certificate;
+    throw err;
+  }
+  return raw ? res : res.json();
+}
+
+// call is the raw API request, for edition modules (see plugins.js).
+export const call = (method, path, body) => request(method, path, body);
+
+export const api = {
+  state: () => request('GET', '/api/state'),
+  connect: (creds) => request('POST', '/api/connect', creds),
+  demo: () => request('POST', '/api/demo'),
+  importScan: (text) => request('POST', '/api/import', text),
+  refresh: () => request('POST', '/api/refresh'),
+  disconnect: () => request('POST', '/api/disconnect'),
+  overview: () => request('GET', '/api/overview'),
+  logs: (after) => request('GET', '/api/logs?after=' + encodeURIComponent(String(after))),
+  ping: () => request('POST', '/api/ping', undefined, true),
+  quit: () => request('POST', '/api/quit', undefined, true),
+  views: () => request('GET', '/api/views'),
+  view: (id) => request('GET', '/api/views/' + encodeURIComponent(id)),
+  rowDetail: (id, i, rev) => request('GET', '/api/views/' + encodeURIComponent(id) + '/rows/' + Number(i) + '?rev=' + Number(rev)),
+};
+
+/** Download an export through fetch so the token rides in a header. */
+export async function download(path) {
+  const res = await request('GET', path, undefined, true);
+  const blob = await res.blob();
+  const cd = res.headers.get('Content-Disposition') || '';
+  const m = cd.match(/filename="([A-Za-z0-9._-]+)"/);
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; // blob: URL we just created, not data from the inventory
+  a.download = m ? m[1] : 'burrowscope-export';
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}

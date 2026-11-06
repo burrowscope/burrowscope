@@ -1,0 +1,12 @@
+{
+  "name": "burrowscope-e2e",
+  "private": true,
+  "description": "Browser end-to-end tests for BurrowScope. Run via `make e2e`.",
+  "type": "module",
+  "scripts": {
+    "test": "node --test --test-concurrency=1 ui.test.mjs demo.test.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "1.56.1"
+  }
+}

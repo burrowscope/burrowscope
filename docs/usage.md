@@ -1,0 +1,240 @@
+# Using BurrowScope
+
+## Starting
+
+Run `burrowscope`, or:
+- **Windows:** double-click `burrowscope.exe`.
+- **macOS:** open **BurrowScope.app**. The first time, right-click → **Open**,
+  because the app isn't signed.
+- **Linux:** use the desktop launcher (see `INSTALL.txt` in the tarball).
+
+On macOS and Linux this opens a terminal window. On Windows no window opens:
+BurrowScope goes straight to your browser, and you stop it with **Quit** in
+the app's footer. If you close every BurrowScope tab instead, it quits on
+its own after 5 minutes (never during a scan or datastore listing). A scan
+you haven't saved is gone then, so use **Save scan** first. Started from cmd or PowerShell, the Windows app
+prints to that window instead.
+
+BurrowScope prints a private link and opens it in your default browser:
+
+```
+BurrowScope v0.1.0 is running at http://127.0.0.1:7600/
+Your private link (keep it to yourself):
+
+  http://127.0.0.1:7600/#token=…
+
+Press Ctrl+C to quit.
+```
+
+The browser is opened with a separate one-time code. The link in the
+terminal is for opening BurrowScope yourself (with `-no-browser`, over SSH,
+or in another tab). A new link is made every time BurrowScope starts.
+
+If you open `http://127.0.0.1:7600/` without the link you'll see a "locked"
+page: paste the link from the terminal instead. If BurrowScope ever says
+"access was reset", the launch code was used twice. That is harmless if you
+opened it twice yourself. Use the new link it prints.
+
+The launch code works for 2 minutes. If your browser takes longer than that
+to open, the page says the link has expired; use the link from the
+terminal. The Windows app has no terminal, so it shows that link in a
+message box instead.
+
+## Connecting
+
+Enter the **server** (`vcsa01.example.com` or `vcsa01.example.com:443` — no
+`https://`), **username** and **password**, then **Connect and scan**.
+
+- Use an account with the vCenter **Read-only** role. BurrowScope never
+  changes anything. Two optional privileges add views:
+  - *Global → Licenses*: **Licenses**
+  - *Datastore → Browse datastore*: **Datastore files** and **Orphaned files**
+    (this lists files; it can't change them)
+
+  Without them, those views say exactly which privilege is missing.
+- **Untrusted certificates.** If this computer doesn't trust the server's
+  certificate (self-signed, private CA, wrong name or expired), BurrowScope
+  stops before sending your password. It shows the certificate's **SHA-256
+  fingerprint**, subject, issuer and expiry.
+  - Compare the fingerprint with the real one, then choose **Trust and
+    connect**. To get the real one, look at the vCenter appliance's
+    certificate in its management UI, or run this on the vCenter shell:
+    `openssl x509 -in /etc/vmware-vpx/ssl/rui.crt -noout -fingerprint -sha256`.
+  - Trusting pins that exact certificate for that server. It's remembered
+    with the server under **Recent**.
+  - If the server later presents a different certificate, you get a
+    **The certificate has changed** warning. That's expected after a
+    certificate renewal. Otherwise, someone may be intercepting the
+    connection. Choose **Replace trusted certificate** only if you know
+    the certificate was renewed.
+  - Certificate checks can't be switched off. To avoid the prompt, install
+    your vCenter's root CA on this computer.
+  - Pinning needs a direct connection. If `HTTPS_PROXY` is set, a
+    certificate this computer doesn't trust is refused outright, with no
+    prompt to pin it.
+- The password is not stored anywhere. The server and username are
+  remembered in this browser under **Recent**.
+
+Alternatively **Open a saved scan (.json)** or **Explore with demo data**.
+
+## The screen
+
+- **Top bar** — the row filter, **Refresh** (live connections),
+  **Export all to Excel**, **Save scan** (JSON), and **Disconnect/Close**.
+  Pro features appear here with a **Pro** tag (see *BurrowScope Pro*).
+- **Sidebar** — **Overview**, then collapsible groups (collapsed by
+  default): Compute, Storage, Network, Health & hygiene, Compliance, and
+  **BurrowScope** (the live log). The group you're working in opens
+  automatically. Type in **Find a view…** to search all views by name or
+  RVTools tab name.
+- **Sidebar foot** — what's loaded (server, source and collection time),
+  with **Listing datastore files…** above it while that runs. It stays in
+  view however far you scroll.
+- **Back to top** — a button at the bottom right once you've scrolled down.
+- **Overview** — always the starting page, laid out as a dashboard:
+  - **Tiles:** VMs, hosts, datastores, snapshots and findings, each with a
+    split bar (e.g. VMs on/off).
+  - **Capacity:** CPU, memory and storage gauges per cluster (amber from
+    75%, red from 90%) and a host load grid (top: CPU, bottom: memory).
+    The cluster buttons narrow both to one cluster.
+  - **Inventory health:**
+    - **Needs attention** and **Findings by area**;
+    - the fullest datastores;
+    - snapshot age;
+    - guest operating systems;
+    - VMware Tools state.
+  - **Start from a task.**
+
+  Click any tile, bar, host or finding to jump to the rows behind it.
+- **Views** — each shows its matching RVTools tab, a one-line explanation,
+  and a sortable table (click a header: ascending → descending → off).
+  The filter box matches any cell.
+- **Row detail** — click a row (or focus it and press Enter) to open the
+  full record on the right. ↑/↓ move between rows, Esc closes. Details load
+  when a row is opened, which keeps even very large views quick to open.
+- **Theme** — the footer switch picks **System** (the default, which follows
+  your OS light/dark setting), **Light** or **Dark**. The choice is
+  remembered in this browser.
+- **Quit** — in the footer. Stops BurrowScope, the same as Ctrl+C in its
+  terminal.
+- **Quit** and **Disconnect/Close** ask first, in a dialog inside the page,
+  because unsaved scan data is lost. **Cancel** (the default) or Esc keeps
+  everything as it was.
+
+## Live log
+
+**BurrowScope › Live log** shows what BurrowScope is doing as it happens:
+connecting, each collection step, each datastore as it is listed, and
+every page request. It shows everything, including verbose debug detail,
+even if BurrowScope was started without `-verbose`; that flag only affects
+the terminal. Raise the level (Info, Warn, Error) to see less, use the top
+bar to filter lines, and **Pause** to stop it scrolling. The last 5,000
+lines are kept, in memory only.
+
+Tables show 500 rows at a time; use **Show more** at the bottom.
+
+## Views
+
+| Group | View | RVTools tab |
+|---|---|---|
+| Compute | Virtual machines | vInfo |
+| | vCPU allocation | vCPU |
+| | Memory allocation | vMemory |
+| | ESXi hosts | vHost |
+| | Clusters | vCluster |
+| | Resource pools | vRP |
+| Storage | Virtual disks | vDisk |
+| | Guest partitions | vPartition |
+| | Datastores | vDatastore |
+| | Host HBAs | vHBA |
+| | Multipathing | vMultiPath |
+| | Datastore files | vFileInfo |
+| Network | VM network adapters | vNetwork |
+| | Standard switches | vSwitch |
+| | Port groups & VLANs | vPort |
+| | Distributed switches | dvSwitch |
+| | Distributed port groups | dvPort |
+| | VMkernel adapters | vSC_VMK |
+| | Host physical NICs | vNIC |
+| Health & hygiene | Snapshots | vSnapshot |
+| | VMware Tools | vTools |
+| | Orphaned files | vHealth |
+| | Health checks | vHealth |
+| | Connected CD/DVD & USB | vCD · vUSB |
+| | VM hardware versions | vInfo |
+| | Overcommitment | derived |
+| | Powered-off VMs | vInfo |
+| Compliance | Licenses | vLicense |
+| | ESXi versions & builds | vHost |
+| | vCenter details | vSource |
+
+## Health checks
+
+Findings are grouped on the Overview and listed one by one under
+**Health checks**. Thresholds:
+
+| Check | Warning | Critical |
+|---|---|---|
+| Snapshot age | > 7 days | > 30 days |
+| Datastore free space | < 15% | < 10% |
+| Guest partition free space | < 10% | < 5% |
+| Datastore provisioned > capacity | yes | |
+| VMware Tools | outdated / upgrade available | not running on a powered-on VM |
+| Memory | ballooning | swapping |
+| Dead storage paths | | any |
+| ESXi version | | older than 8.0 (out of general support) |
+| Host uptime | > 365 days | |
+| Host disconnected / maintenance | yes | |
+| Cluster vCPU : pCore | > 4 : 1 | |
+| Cluster vRAM : pRAM | > 1.5 : 1 | |
+| Connected CD/DVD or USB | yes | |
+| Promiscuous mode allowed on a vSwitch | yes | |
+| License expiry | < 90 days | expired / over capacity |
+| Info only | E1000 NICs, VM hardware 4+ versions behind, orphaned files | |
+
+## Orphaned files
+
+When the scan account can browse datastores, file listing runs **after**
+the scan opens, because it can take several minutes on large datastores.
+Everything else is usable right away. The top bar shows **Listing datastore
+files…**, and a notice appears when **Datastore files** and **Orphaned
+files** are ready. The terminal log shows one line per datastore. A saved
+scan or export taken before then has these two views as "not collected".
+
+A virtual disk, snapshot delta or `.vmx` counts as orphaned when no VM or
+template in this vCenter uses it. BurrowScope compares every file on the
+datastore against each VM's full file layout. Check before deleting:
+
+- Another vCenter, or a standalone ESXi host, may use the same datastore.
+- A VM being created or migrated at scan time can briefly look orphaned.
+- vSAN and vVols datastores are listed but not checked: their folder names
+  don't match the paths VMs report, so everything would look orphaned.
+
+vSphere housekeeping folders (`.vSphere-HA`, `.sdd.sf`, …) are left out.
+
+## Exports and saved scans
+
+- **Export CSV** (per view) — cells starting with `= + - @` are prefixed
+  with `'` so spreadsheet apps do not run them as formulas. Plain numbers,
+  negative ones included, stay numbers.
+- **Export all to Excel** — one sheet per view, header row frozen, filters on.
+  Numbers are real numbers you can sum, filter and chart:
+  - sizes in **GiB** (header says so, e.g. *Capacity (GiB)*)
+  - CPU in **MHz**, link speed in **Mb/s**, ages in **days**
+  - percentages as Excel percents, dates as Excel dates
+
+  Cells that are words in the app ("Unlimited", "—", "Link down") stay text.
+  Excel limits a sheet to 1,048,576 rows and a cell to 32,767 characters.
+  Longer text is cut off with "…", and a bigger view ends with a row saying
+  how many rows were left out: export that view as CSV to get them all.
+- **Save scan** — the complete scan as JSON. Open it later with **Open a
+  saved scan**, on any machine, without vCenter access. License keys are
+  masked before they are ever stored; still treat scan files as sensitive
+  (they describe your infrastructure).
+
+## BurrowScope Pro
+
+Some features are part of **BurrowScope Pro**, a separate paid edition.
+The free edition shows them in the top bar with a **Pro** tag; clicking one
+explains what it does. Comparing scans (**Compare…**) is the first of them.
+See burrowscope.com.

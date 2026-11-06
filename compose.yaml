@@ -1,0 +1,14 @@
+# docker compose up, then: docker compose logs burrowscope | grep token
+# Same lockdown as the docker run command in docs/container.md.
+services:
+  burrowscope:
+    image: burrowscope:latest
+    build: .
+    ports:
+      - "127.0.0.1:7600:7600" # the host's loopback only
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 128
+    mem_limit: 2g
+    restart: "no"

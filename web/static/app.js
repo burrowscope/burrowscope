@@ -1,0 +1,1198 @@
+// SPDX-FileCopyrightText: 2026 Brandon Honeycutt
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+// BurrowScope single-page app. No framework and no build step: the server
+// embeds these files as-is. See dom.js for the XSS rules every render follows.
+
+import { h, s as svg, icon, mount } from './dom.js';
+import { api, call, initToken, download, AuthError } from './api.js';
+import { registered } from './plugins.js';
+
+const root = document.getElementById('app');
+
+const GROUPS = ['Compute', 'Storage', 'Network', 'Health & hygiene', 'Compliance'];
+const MAX_SCAN_FILE = 256 * 1024 * 1024;
+// Lookup tables keyed by server-sent strings have no prototype, so a tone
+// like "constructor" finds nothing rather than an inherited function.
+const TONES = { __proto__: null, ok: 't-ok', warn: 't-warn', crit: 't-crit', muted: 't-muted' };
+const SEVERITY_DOT = { __proto__: null, crit: 'd-crit', warn: 'd-warn', muted: 'd-info' };
+const ROW_PAGE = 500;
+const RECENT_KEY = 'burrowscope.recent';
+const FINGERPRINT_RE = /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/;
+const THEME_KEY = 'burrowscope.theme';
+const THEMES = ['system', 'light', 'dark'];
+const PENDING_POLL_MS = 3000;
+const HEARTBEAT_MS = 30000; // without a terminal, BurrowScope quits when these stop
+const LOG_POLL_MS = 1500;
+const LOG_KEEP = 5000;
+const LOG_LEVELS = ['DEBUG', 'INFO', 'WARN', 'ERROR'];
+const LOG_TONES = { __proto__: null, DEBUG: 'muted', INFO: 'ok', WARN: 'warn', ERROR: 'crit' };
+// Features of BurrowScope Pro, shown in the free edition as placeholders.
+// An edition module that registers an action with the same key replaces it.
+const PRO_SITE = 'burrowscope.com';
+const PRO_FEATURES = [
+  { key: 'compare', label: 'Compare…', title: 'Compare scans',
+    text: 'Compare this scan with earlier saved scans to see what was added, removed or changed.' },
+];
+
+const TASKS = [
+  { title: 'Plan a migration', desc: 'Size, placement and network layout of everything that has to move.', views: ['vms', 'disks', 'nics', 'overcommit'] },
+  { title: 'Reclaim storage', desc: 'Find space held by snapshots, orphans and VMs nobody uses.', views: ['snapshots', 'orphans', 'poweredoff', 'partitions'] },
+  { title: 'Audit VM hygiene', desc: 'Tools, hardware versions and leftovers that cause trouble later.', views: ['tools', 'hwversion', 'media', 'health'] },
+  { title: 'Check compliance', desc: 'Versions, licensing and what was scanned, for the audit file.', views: ['builds', 'licenses', 'hosts', 'source'] },
+];
+
+const state = {
+  info: null,          // /api/state
+  overview: null,
+  views: [],           // summaries
+  cache: new Map(),    // view id -> full view
+  route: { name: 'overview' },
+  openGroups: new Set(),
+  navQuery: '',
+  current: null,       // full view being shown
+  query: '',
+  sort: null,          // { col, dir }
+  selected: null,      // original row index
+  limit: ROW_PAGE,
+};
+
+let shell = null; // persistent app elements while a scan is loaded
+let pendingTimer = null; // polls /api/state while views are collected in the background
+let polling = false;
+let signedIn = false;
+let heartbeat = null;
+// Live log, kept across visits to the view. min: lowest level shown.
+const logs = { entries: [], last: 0, min: 'DEBUG', paused: false, timer: null, busy: false };
+
+// ---------- startup ----------
+
+async function start() {
+  try {
+    if (!(await initToken())) return renderLocked();
+    signedIn = true;
+    startHeartbeat();
+    state.info = await api.state();
+    await loadEdition(state.info.edition);
+    if (state.info.loaded) {
+      await openReport();
+    } else {
+      renderConnect();
+    }
+  } catch (err) {
+    handleError(err);
+  }
+}
+
+// loadEdition imports the edition's own modules, which register their
+// additions in plugins.js. Only same-origin /ext/ modules are loaded.
+async function loadEdition(edition) {
+  for (const src of edition?.scripts || []) {
+    if (typeof src !== 'string' || !/^\/ext\/[\w./-]+\.js$/.test(src) || src.includes('..')) continue;
+    try {
+      await import(src);
+    } catch (err) {
+      toast('Could not load part of BurrowScope ' + (edition.name || '') + ': ' + (err.message || err));
+    }
+  }
+}
+
+// appHost is what edition modules may use (see plugins.js).
+const appHost = {
+  get info() { return state.info; },
+  call, h, icon, pill, go, busy, toast, handleError, confirmDialog,
+  maxScanFile: MAX_SCAN_FILE,
+  // reload fetches the state and reopens the report, e.g. after the
+  // edition changed what the report contains.
+  async reload() {
+    state.info = await api.state();
+    await openReport();
+  },
+};
+
+function plugins(hook) {
+  return registered().map((p) => p[hook]).filter((f) => typeof f === 'function');
+}
+
+window.addEventListener('hashchange', () => {
+  // The private link pasted into an already-open tab only changes the hash.
+  if (/^#(boot|token)=/.test(location.hash)) return start();
+  if (!shell) return;
+  state.route = parseRoute();
+  onRoute();
+});
+
+function parseRoute() {
+  if (location.hash === '#/logs') return { name: 'logs' };
+  const m = location.hash.match(/^#\/view\/([a-z0-9-]+)$/);
+  return m ? { name: 'view', id: m[1] } : { name: 'overview' };
+}
+
+function goLogs() {
+  if (location.hash === '#/logs') return;
+  location.hash = '#/logs';
+}
+
+function go(id) {
+  const hash = id ? '#/view/' + id : '#/overview';
+  if (location.hash === hash) {
+    state.route = parseRoute();
+    onRoute();
+  } else {
+    location.hash = hash;
+  }
+}
+
+/** Load overview + view list and show the app, always starting on Overview. */
+async function openReport() {
+  const [overview, views] = await Promise.all([api.overview(), api.views()]);
+  state.overview = overview;
+  state.views = views;
+  state.cache.clear();
+  state.openGroups.clear();
+  state.navQuery = '';
+  state.route = { name: 'overview' };
+  history.replaceState(null, '', location.pathname + '#/overview');
+  renderApp();
+  watchPending();
+}
+
+const isPending = (id) => !!state.info?.pending?.includes(id);
+
+// Datastore files are listed after the scan opens. Poll until they are in,
+// then refresh what is on screen and tell the user.
+function watchPending() {
+  clearInterval(pendingTimer);
+  pendingTimer = null;
+  if (!state.info?.pending?.length) return;
+  const was = state.info.pending;
+  const timer = setInterval(async () => {
+    if (polling) return; // a slow poll is still out: don't finish twice
+    polling = true;
+    try {
+      const info = await api.state();
+      if (pendingTimer !== timer) return; // stopped or restarted meanwhile
+      if (!shell || !info.loaded) return stopWatching();
+      if (info.pending?.length) return;
+      stopWatching();
+      state.info = info;
+      const [overview, views] = await Promise.all([api.overview(), api.views()]);
+      state.overview = overview;
+      state.views = views;
+      for (const id of was) state.cache.delete(id);
+      shell.pending?.remove();
+      const route = state.route;
+      if (route.name === 'overview' || was.includes(route.id)) onRoute();
+      else renderNav();
+      const failed = was.some((id) => !views.find((v) => v.id === id)?.collected);
+      toast(failed
+        ? 'Datastore files could not be listed. Open Datastore files to see why.'
+        : 'Datastore files are ready. See Datastore files and Orphaned files.');
+    } catch (err) {
+      stopWatching();
+      handleError(err);
+    } finally {
+      polling = false;
+    }
+  }, PENDING_POLL_MS);
+  pendingTimer = timer;
+}
+
+function stopWatching() {
+  clearInterval(pendingTimer);
+  pendingTimer = null;
+}
+
+function handleError(err) {
+  if (err instanceof AuthError) return renderLocked(err.message);
+  toast(err.message || String(err));
+}
+
+// ---------- shared UI ----------
+
+function toast(message) {
+  document.querySelector('.toast')?.remove();
+  const el = h('div', { class: 'toast', role: 'alert' },
+    h('span', {}, message),
+    h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Dismiss', onclick: () => el.remove() }, icon('close')));
+  document.body.append(el);
+  setTimeout(() => el.remove(), 12000);
+}
+
+async function busy(message, fn) {
+  const overlay = h('div', { class: 'overlay', role: 'status' },
+    h('div', { class: 'overlay-card' }, h('span', { class: 'spinner', 'aria-hidden': 'true' }), h('span', {}, message)));
+  document.body.append(overlay);
+  try {
+    return await fn();
+  } finally {
+    overlay.remove();
+  }
+}
+
+// confirmDialog asks a yes/no question in an in-page modal, never the
+// browser's own confirm(). Resolves true only for the confirm button; Cancel,
+// Escape and closing the dialog all resolve false.
+function confirmDialog({ title, message, confirmLabel }) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (ok) => {
+      if (settled) return;
+      settled = true;
+      dlg.close();
+      dlg.remove();
+      resolve(ok);
+    };
+    const cancel = h('button', { type: 'button', class: 'btn', onclick: () => done(false) }, 'Cancel');
+    const dlg = h('dialog', {
+      class: 'confirm', 'aria-labelledby': 'confirm-title', 'aria-describedby': 'confirm-msg',
+      oncancel: (e) => { e.preventDefault(); done(false); },
+      // Keep Escape from also closing the detail panel underneath.
+      onkeydown: (e) => { if (e.key === 'Escape') e.stopPropagation(); },
+    },
+    h('h2', { id: 'confirm-title' }, title),
+    h('p', { id: 'confirm-msg' }, message),
+    h('div', { class: 'confirm-actions' },
+      cancel,
+      h('button', { type: 'button', class: 'btn btn-primary confirm-ok', onclick: () => done(true) }, confirmLabel)));
+    document.body.append(dlg);
+    dlg.showModal();
+    cancel.focus(); // the safe choice is the default
+  });
+}
+
+// proDialog explains a BurrowScope Pro feature in the free edition.
+function proDialog(feature) {
+  const close = () => { dlg.close(); dlg.remove(); };
+  const ok = h('button', { type: 'button', class: 'btn btn-primary', onclick: close }, 'OK');
+  const dlg = h('dialog', {
+    class: 'confirm', 'aria-labelledby': 'pro-title', 'aria-describedby': 'pro-msg',
+    oncancel: (e) => { e.preventDefault(); close(); },
+    onkeydown: (e) => { if (e.key === 'Escape') e.stopPropagation(); },
+  },
+  h('h2', { id: 'pro-title' }, feature.title, ' ', h('span', { class: 'pro-tag' }, 'Pro')),
+  h('p', { id: 'pro-msg' }, feature.text),
+  h('p', { class: 'muted' }, 'This is part of BurrowScope Pro. Find out more at ', h('span', { class: 'mono' }, PRO_SITE), '.'),
+  h('div', { class: 'confirm-actions' }, ok));
+  document.body.append(dlg);
+  dlg.showModal();
+  ok.focus();
+}
+
+const UNSAVED = 'Anything not exported or saved with "Save scan" will be gone.';
+
+function brand() {
+  return h('div', { class: 'brand' }, h('span', { class: 'brand-mark' }, icon('logo', 26)), h('span', {}, 'BurrowScope'));
+}
+
+function pill(text, tone) {
+  const cls = TONES[tone];
+  return cls ? h('span', { class: 'pill ' + cls }, text) : text;
+}
+
+function footer() {
+  return h('footer', { class: 'footer' },
+    h('span', {}, ['BurrowScope', state.info?.edition?.name === 'Free' ? '' : state.info?.edition?.name, state.info?.version].filter(Boolean).join(' ')),
+    h('span', { class: 'mono' }, 'Served locally at ' + location.origin),
+    h('div', { class: 'footer-actions' },
+      signedIn ? h('button', { type: 'button', class: 'quit-btn', onclick: onQuit }, icon('power', 15), 'Quit') : null,
+      themeSwitch()));
+}
+
+// ---------- app lifetime ----------
+
+// The heartbeat tells BurrowScope a page is still open. The Windows app has
+// no terminal, so it quits a few minutes after the last page goes away.
+function startHeartbeat() {
+  if (heartbeat) return;
+  heartbeat = setInterval(() => {
+    api.ping().catch((err) => {
+      if (err instanceof AuthError) handleError(err);
+    });
+  }, HEARTBEAT_MS);
+}
+
+async function onQuit() {
+  if (!await confirmDialog({ title: 'Quit BurrowScope?', message: UNSAVED, confirmLabel: 'Quit' })) return;
+  try {
+    await api.quit();
+  } catch (err) {
+    if (err instanceof AuthError) return handleError(err);
+    // The server may close the connection as it stops: that is success.
+  }
+  clearInterval(heartbeat);
+  heartbeat = null;
+  signedIn = false;
+  stopWatching();
+  stopLogs();
+  shell = null;
+  mount(root,
+    h('div', { class: 'center-screen' },
+      h('section', { class: 'card narrow' },
+        brand(),
+        h('h1', {}, 'BurrowScope has stopped'),
+        h('p', { class: 'muted' }, 'You can close this tab. Start BurrowScope again to scan more.'))));
+}
+
+// ---------- theme ----------
+
+// "system" follows the OS; light/dark override it (see :root in app.css).
+let theme = 'system';
+try { theme = THEMES.includes(localStorage.getItem(THEME_KEY)) ? localStorage.getItem(THEME_KEY) : 'system'; } catch { /* storage blocked */ }
+applyTheme();
+
+function applyTheme() {
+  if (theme === 'system') delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = theme;
+}
+
+function themeSwitch() {
+  const group = h('div', { class: 'theme-switch', role: 'group', 'aria-label': 'Theme' },
+    THEMES.map((t) => h('button', {
+      type: 'button', 'aria-pressed': String(t === theme), 'data-theme': t,
+      onclick: () => {
+        theme = t;
+        try { localStorage.setItem(THEME_KEY, t); } catch { /* still applies for this page */ }
+        applyTheme();
+        for (const b of group.children) b.setAttribute('aria-pressed', String(b.dataset.theme === t));
+      },
+    }, t[0].toUpperCase() + t.slice(1))));
+  return group;
+}
+
+// ---------- locked & connect screens ----------
+
+function renderLocked(reason) {
+  shell = null;
+  signedIn = false;
+  clearInterval(heartbeat);
+  heartbeat = null;
+  stopWatching();
+  stopLogs();
+  mount(root,
+    h('div', { class: 'center-screen' },
+      h('section', { class: 'card narrow' },
+        brand(),
+        h('h1', {}, 'Open BurrowScope from its terminal link'),
+        h('p', { class: 'muted' }, 'For your safety this page only works when opened with the private link BurrowScope printed when it started. ' +
+          'Copy that link from the terminal window into this browser, or restart BurrowScope to open it automatically.'),
+        reason && reason !== 'signed out' ? h('p', { class: 'notice', role: 'alert' }, reason) : null)),
+    footer());
+}
+
+function recent() {
+  try {
+    const list = JSON.parse(localStorage.getItem(RECENT_KEY) || '[]');
+    return Array.isArray(list) ? list.filter((r) => typeof r?.server === 'string' && typeof r?.username === 'string').slice(0, 5)
+      .map((r) => ({ server: r.server, username: r.username, fingerprint: FINGERPRINT_RE.test(r.fingerprint) ? r.fingerprint : undefined })) : [];
+  } catch {
+    return [];
+  }
+}
+
+// fingerprint: the certificate the user pinned for this server, if any.
+function remember(server, username, fingerprint) {
+  const list = [{ server, username, fingerprint }, ...recent().filter((r) => r.server !== server)].slice(0, 5);
+  try { localStorage.setItem(RECENT_KEY, JSON.stringify(list)); } catch { /* ignore */ }
+}
+
+function renderConnect() {
+  shell = null;
+  stopWatching();
+  stopLogs();
+  const server = h('input', { id: 'f-server', type: 'text', required: true, autocomplete: 'on', spellcheck: 'false', placeholder: 'vcsa01.example.com', maxlength: '260' });
+  const username = h('input', { id: 'f-user', type: 'text', required: true, autocomplete: 'username', spellcheck: 'false', placeholder: 'readonly@vsphere.local', maxlength: '256' });
+  const password = h('input', { id: 'f-pass', type: 'password', autocomplete: 'current-password' });
+  const trust = h('div', { hidden: true });
+  const fileInput = h('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: onImport });
+
+  const last = recent()[0];
+  if (last) {
+    server.value = last.server;
+    username.value = last.username;
+  }
+
+  function onSubmit(e) {
+    e.preventDefault();
+    const s = server.value.trim();
+    const fingerprint = recent().find((r) => r.server === s)?.fingerprint;
+    connect({ server: s, username: username.value.trim(), password: password.value, fingerprint });
+  }
+
+  async function connect(creds) {
+    try {
+      await busy('Connecting to ' + creds.server + ' and scanning. Large environments can take a few minutes…', () => api.connect(creds));
+      password.value = '';
+      remember(creds.server, creds.username, creds.fingerprint);
+      state.info = await api.state();
+      await openReport();
+    } catch (err) {
+      if (FINGERPRINT_RE.test(err.certificate?.fingerprint)) return showTrust(creds, err.certificate, err.message);
+      handleError(err);
+    }
+  }
+
+  // The server's certificate is not trusted here: show its details so the
+  // user can compare the fingerprint, then pin it. All fields are untrusted text.
+  function showTrust(creds, cert, message) {
+    const close = () => { trust.hidden = true; trust.replaceChildren(); };
+    const row = (k, v) => h('div', { class: 'kv-row' }, h('dt', {}, k), h('dd', {}, v));
+    mount(trust, h('section', { class: 'trust stack-12' + (cert.changed ? ' trust-changed' : ''), role: 'alert' },
+      h('h2', {}, cert.changed ? 'The certificate has changed' : 'Check this certificate'),
+      h('p', {}, message),
+      h('dl', { class: 'kv' },
+        row('SHA-256 fingerprint', h('span', { class: 'mono' }, cert.fingerprint)),
+        row('Subject', cert.subject), row('Issuer', cert.issuer),
+        row('Expires', cert.expired ? pill(cert.notAfter + ' (expired)', 'warn') : cert.notAfter)),
+      h('p', { class: 'muted small' }, 'Compare the fingerprint with the one your vCenter shows. Trusting pins this exact certificate for ' +
+        creds.server + '. It is remembered under Recent, and any other certificate is refused.'),
+      h('div', { class: 'actions' },
+        // A changed certificate may be an interception: no primary button, and Cancel gets focus.
+        h('button', { type: 'button', class: cert.changed ? 'btn' : 'btn btn-primary', onclick: () => { close(); connect({ ...creds, fingerprint: cert.fingerprint }); } },
+          cert.changed ? 'Replace trusted certificate' : 'Trust and connect'),
+        h('button', { type: 'button', class: 'btn', onclick: close }, 'Cancel'))));
+    trust.hidden = false;
+    trust.querySelector('h2').scrollIntoView({ block: 'nearest' });
+    if (cert.changed) trust.querySelector('button:last-child').focus();
+  }
+
+  async function onImport() {
+    const file = fileInput.files?.[0];
+    fileInput.value = '';
+    if (!file) return;
+    if (file.size > MAX_SCAN_FILE) return toast('That file is larger than 256 MB.');
+    try {
+      const text = await file.text();
+      await busy('Opening ' + file.name + '…', () => api.importScan(text));
+      state.info = await api.state();
+      await openReport();
+    } catch (err) {
+      handleError(err);
+    }
+  }
+
+  async function onDemo() {
+    try {
+      await busy('Loading demo data…', () => api.demo());
+      state.info = await api.state();
+      await openReport();
+    } catch (err) {
+      handleError(err);
+    }
+  }
+
+  const recents = recent().map((r) => h('button', {
+    type: 'button', class: 'recent',
+    onclick: () => { server.value = r.server; username.value = r.username; password.focus(); },
+  }, h('span', { class: 'mono' }, r.server), h('span', { class: 'muted small' }, r.username)));
+
+  mount(root,
+    h('div', { class: 'center-screen' },
+      h('section', { class: 'card connect' },
+        brand(),
+        h('div', { class: 'stack-4' },
+          h('h1', {}, 'Connect to vCenter or ESXi'),
+          h('p', { class: 'muted' }, 'Read-only. BurrowScope collects inventory and never changes your environment.')),
+        trust,
+        h('form', { class: 'stack-16', onsubmit: onSubmit },
+          h('label', { class: 'field', for: 'f-server' }, 'Server', server),
+          h('label', { class: 'field', for: 'f-user' }, 'Username', username),
+          h('label', { class: 'field', for: 'f-pass' }, 'Password', password),
+          h('button', { type: 'submit', class: 'btn btn-primary btn-lg' }, 'Connect and scan')),
+        h('div', { class: 'divider' }, h('span', {}, 'or')),
+        h('div', { class: 'stack-8' },
+          h('button', { type: 'button', class: 'btn btn-lg btn-block', onclick: () => fileInput.click() }, icon('upload'), 'Open a saved scan (.json)'),
+          fileInput,
+          h('button', { type: 'button', class: 'btn btn-lg btn-block', onclick: onDemo }, 'Explore with demo data'))),
+      recents.length ? h('section', { class: 'recents' },
+        h('h2', {}, 'Recent'), recents,
+        h('p', { class: 'muted small' }, 'Passwords are never stored.')) : null),
+    footer());
+  (last ? password : server).focus();
+}
+
+// ---------- app shell ----------
+
+function renderApp() {
+  const info = state.info;
+  const src = info.source;
+  const kindLabel = { __proto__: null, live: 'Live', demo: 'Demo data', imported: 'Saved scan' }[src.kind] || src.kind;
+
+  const filter = h('input', {
+    type: 'search', placeholder: 'Filter rows in this view — VM, host, datastore, IP…', 'aria-label': 'Filter rows in this view',
+    autocomplete: 'off', spellcheck: 'false',
+    oninput: (e) => {
+      state.query = e.target.value;
+      state.limit = ROW_PAGE;
+      if (state.route.name === 'logs') renderLogList(); else renderTable();
+    },
+  });
+  const navSearch = h('input', {
+    type: 'search', placeholder: 'Find a view…', 'aria-label': 'Find a view', autocomplete: 'off', spellcheck: 'false',
+    oninput: (e) => { state.navQuery = e.target.value; renderNav(); },
+  });
+
+  const extra = plugins('actions').flatMap((f) => f(appHost) || []);
+  const teasers = PRO_FEATURES.filter((f) => !extra.some((a) => a.key === f.key))
+    .map((f) => h('button', { type: 'button', class: 'btn', title: f.title + ' (BurrowScope Pro)', onclick: () => proDialog(f) },
+      f.label, h('span', { class: 'pro-tag' }, 'Pro')));
+  const actions = h('div', { class: 'actions' },
+    info.live ? h('button', { type: 'button', class: 'btn', onclick: onRefresh }, icon('refresh'), 'Refresh') : null,
+    extra.map((a) => a.node),
+    teasers,
+    h('button', { type: 'button', class: 'btn btn-primary', onclick: () => run(() => download('/api/export/xlsx')) }, icon('download'), 'Export all to Excel'),
+    h('button', { type: 'button', class: 'btn', onclick: () => run(() => download('/api/export/json')) }, 'Save scan'),
+    h('button', { type: 'button', class: 'btn', onclick: onDisconnect }, info.live ? 'Disconnect' : 'Close'));
+
+  const filterBox = h('label', { class: 'search' }, icon('search'), filter);
+  const nav = h('div', { class: 'nav-groups' });
+  const main = h('main', { class: 'main', id: 'main', tabindex: '-1' });
+
+  const pending = info.pending?.length ? h('span', { class: 'pending-chip', role: 'status', title: 'Large datastores can take several minutes. Everything else is ready.' },
+    h('span', { class: 'spinner', 'aria-hidden': 'true' }), 'Listing datastore files…') : null;
+  // What is loaded, pinned to the bottom of the sidebar so it is always in view.
+  const source = h('div', { class: 'source', title: src.fullName || '' },
+    h('span', { class: 'source-server' }, h('span', { class: 'dot ' + (src.kind === 'live' ? 'd-ok' : 'd-info') }), h('span', { class: 'mono' }, src.server)),
+    h('span', { class: 'source-meta' }, kindLabel + ' · ' + (state.overview.collectedAt || '')));
+  const toTop = h('button', { type: 'button', class: 'to-top', 'aria-label': 'Back to top', title: 'Back to top', hidden: true, onclick: scrollToTop }, icon('top'));
+  main.addEventListener('scroll', onScroll, { passive: true });
+
+  shell = { filter, filterBox, nav, main, pending, toTop };
+  mount(root,
+    h('div', { class: 'shell' },
+      h('a', { href: '#main', class: 'skip-link' }, 'Skip to content'),
+      h('header', { class: 'topbar' },
+        brand(),
+        filterBox,
+        actions),
+      h('div', { class: 'body' },
+        h('nav', { class: 'sidebar', 'aria-label': 'Views' },
+          h('label', { class: 'nav-search' }, icon('search', 17), navSearch),
+          h('button', { type: 'button', class: 'nav-item nav-home', 'data-view': '', onclick: () => go(null) },
+            h('span', { class: 'nav-label' }, icon('home', 18), 'Overview')),
+          nav,
+          h('div', { class: 'side-foot' }, pending, source)),
+        main),
+      footer(),
+      toTop));
+  renderNav();
+  onRoute();
+}
+
+// The main area scrolls on its own; on narrow screens the whole page does.
+const scrolled = () => Math.max(shell?.main.scrollTop || 0, window.scrollY);
+
+function onScroll() {
+  if (shell) shell.toTop.hidden = scrolled() < 600;
+}
+
+function scrollToTop() {
+  shell?.main.scrollTo({ top: 0, behavior: 'smooth' });
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+window.addEventListener('scroll', onScroll, { passive: true });
+
+async function run(fn) {
+  try {
+    await fn();
+  } catch (err) {
+    handleError(err);
+  }
+}
+
+async function onRefresh() {
+  try {
+    await busy('Rescanning ' + state.info.source.server + '…', () => api.refresh());
+    state.info = await api.state();
+    await openReport();
+  } catch (err) {
+    handleError(err);
+  }
+}
+
+async function onDisconnect() {
+  const live = state.info?.live;
+  const ok = await confirmDialog({
+    title: live ? 'Disconnect from vCenter?' : 'Close this scan?',
+    message: UNSAVED,
+    confirmLabel: live ? 'Disconnect' : 'Close scan',
+  });
+  if (!ok) return;
+  try {
+    await api.disconnect();
+    state.info = await api.state();
+    renderConnect();
+  } catch (err) {
+    handleError(err);
+  }
+}
+
+// ---------- sidebar ----------
+
+// Sidebar groups: the report's view groups, then BurrowScope's own pages.
+const APP_GROUP = 'BurrowScope';
+
+function renderNav() {
+  const q = state.navQuery.trim().toLowerCase();
+  const route = state.route;
+  const active = route.name === 'view' ? route.id : route.name === 'logs' ? 'logs' : null;
+  document.querySelector('.nav-home')?.classList.toggle('is-active', !active);
+  document.querySelector('.nav-home')?.setAttribute('aria-current', active ? 'false' : 'page');
+
+  const items = (g) => (g === APP_GROUP
+    ? [{ id: 'logs', label: 'Live log', tab: 'log', go: goLogs }]
+    : state.views.filter((v) => v.group === g).map((v) => ({ id: v.id, label: v.label, tab: v.tab, go: () => go(v.id) })))
+    .filter((v) => !q || (v.label + ' ' + v.tab).toLowerCase().includes(q));
+
+  // Edition groups first, then the built-in ones, then any other group a
+  // view names, so no view is ever left out of the sidebar.
+  const order = [...new Set([...registered().flatMap((p) => p.groups || []), ...GROUPS, ...state.views.map((v) => v.group)])];
+  const groups = [...order, APP_GROUP].map((g) => {
+    const list = items(g);
+    if (!list.length) return null;
+    const open = q !== '' || state.openGroups.has(g);
+    const id = 'grp-' + g.toLowerCase().replace(/[^a-z]+/g, '-');
+    const header = h('button', {
+      type: 'button', class: 'nav-group-btn', 'aria-expanded': String(open), 'aria-controls': id,
+      onclick: () => {
+        if (state.openGroups.has(g)) state.openGroups.delete(g); else state.openGroups.add(g);
+        renderNav();
+      },
+    }, h('span', { class: 'chev' + (open ? ' is-open' : '') }, icon('chevron', 17)), h('span', { class: 'grow' }, g), h('span', { class: 'nav-count' }, String(list.length)));
+    const body = h('div', { class: 'nav-items', id, hidden: !open },
+      list.map((v) => h('button', {
+        type: 'button', class: 'nav-item' + (v.id === active ? ' is-active' : ''), 'aria-current': v.id === active ? 'page' : 'false',
+        onclick: v.go,
+      }, h('span', { class: 'nav-label' }, v.label), h('span', { class: 'nav-tab' }, v.tab))));
+    return h('div', { class: 'nav-group' }, header, body);
+  });
+  mount(shell.nav, groups.filter(Boolean).length ? groups : h('p', { class: 'nav-empty' }, 'No views match.'));
+}
+
+// ---------- live log ----------
+
+function renderLogs() {
+  state.openGroups.add(APP_GROUP);
+  renderNav();
+  const levels = h('div', { class: 'seg', role: 'group', 'aria-label': 'Lowest level shown' },
+    LOG_LEVELS.map((l) => h('button', {
+      type: 'button', 'aria-pressed': String(l === logs.min), 'data-level': l,
+      onclick: () => {
+        logs.min = l;
+        for (const b of levels.children) b.setAttribute('aria-pressed', String(b.dataset.level === l));
+        renderLogList();
+      },
+    }, l[0] + l.slice(1).toLowerCase())));
+  const pause = h('button', {
+    type: 'button', class: 'btn',
+    onclick: () => {
+      logs.paused = !logs.paused;
+      pause.textContent = logs.paused ? 'Resume' : 'Pause';
+      if (!logs.paused) pollLogs();
+    },
+  }, logs.paused ? 'Resume' : 'Pause');
+  const list = h('div', { class: 'log', role: 'log', 'aria-label': 'Live log' });
+  shell.logList = list;
+  mount(shell.main,
+    h('div', { class: 'view-head' },
+      h('div', { class: 'stack-6' },
+        h('div', { class: 'muted small' }, APP_GROUP),
+        h('h1', {}, 'Live log'),
+        h('p', { class: 'muted desc' }, 'What BurrowScope is doing right now, newest at the bottom. Shows everything, including verbose debug detail, unless you raise the level.')),
+      h('div', { class: 'actions' }, levels, pause)),
+    h('section', { class: 'panel log-panel' }, list));
+  renderLogList();
+  pollLogs();
+  logs.timer = setInterval(pollLogs, LOG_POLL_MS);
+}
+
+function stopLogs() {
+  clearInterval(logs.timer);
+  logs.timer = null;
+  if (shell) shell.logList = null;
+}
+
+const logShown = (e, q) => LOG_LEVELS.indexOf(e.level) >= LOG_LEVELS.indexOf(logs.min) &&
+  (!q || (e.msg + ' ' + e.attrs).toLowerCase().includes(q));
+
+function logRow(e) {
+  const t = new Date(e.time);
+  const time = Number.isNaN(t.getTime()) ? '' : t.toLocaleTimeString([], { hour12: false }) + '.' + String(t.getMilliseconds()).padStart(3, '0');
+  return h('div', { class: 'log-row' },
+    h('span', { class: 'log-time mono' }, time),
+    pill(e.level, LOG_TONES[e.level] || 'muted'),
+    h('span', { class: 'log-text' }, h('span', { class: 'log-msg' }, e.msg), e.attrs ? h('span', { class: 'log-attrs mono' }, e.attrs) : null));
+}
+
+function renderLogList() {
+  const list = shell?.logList;
+  if (!list) return;
+  const q = state.query.trim().toLowerCase();
+  const rows = logs.entries.filter((e) => logShown(e, q)).map(logRow);
+  mount(list, rows.length ? rows : h('p', { class: 'empty' }, logs.entries.length ? 'No log lines match.' : 'Waiting for log lines…'));
+  list.scrollTop = list.scrollHeight;
+}
+
+const LOG_PAGE = 1000; // the server's page size: a full page means more are waiting
+
+async function pollLogs() {
+  if (logs.paused || logs.busy || !shell?.logList) return;
+  logs.busy = true;
+  let more = false;
+  try {
+    const res = await api.logs(logs.last);
+    if (!res.entries.length) return;
+    more = res.entries.length >= LOG_PAGE;
+    logs.last = res.last;
+    logs.entries.push(...res.entries);
+    const dropped = Math.max(0, logs.entries.length - LOG_KEEP);
+    logs.entries.splice(0, dropped);
+    const list = shell?.logList;
+    if (!list) return;
+    if (dropped || list.querySelector('.empty')) return renderLogList();
+    // Follow new lines only if the reader is already at the bottom.
+    const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 40;
+    const q = state.query.trim().toLowerCase();
+    for (const e of res.entries) if (logShown(e, q)) list.append(logRow(e));
+    if (atBottom) list.scrollTop = list.scrollHeight;
+  } catch (err) {
+    stopLogs();
+    handleError(err);
+  } finally {
+    logs.busy = false;
+    if (more) pollLogs();
+  }
+}
+
+// ---------- routing ----------
+
+async function onRoute() {
+  stopLogs();
+  shell.main.scrollTop = 0;
+  onScroll();
+  state.query = '';
+  state.sort = null;
+  state.selected = null;
+  state.limit = ROW_PAGE;
+  state.current = null;
+  shell.filter.value = '';
+
+  const route = state.route;
+  const summary = route.name === 'view' ? state.views.find((v) => v.id === route.id) : null;
+  if (summary) state.openGroups.add(summary.group); // reveal where the user is
+  renderNav();
+
+  const filtering = !!summary || route.name === 'logs';
+  shell.filter.disabled = !filtering;
+  shell.filter.placeholder = route.name === 'logs' ? 'Filter log lines…'
+    : filtering ? 'Filter rows in this view — VM, host, datastore, IP…' : 'Open a view to filter its rows';
+  shell.filterBox.classList.toggle('is-disabled', !filtering);
+
+  if (route.name === 'logs') return renderLogs();
+  if (route.name !== 'view') return renderOverview();
+  if (!summary) {
+    mount(shell.main, h('h1', {}, 'View not found'), h('button', { type: 'button', class: 'link-btn', onclick: () => go(null) }, 'Back to Overview'));
+    return;
+  }
+  let view = state.cache.get(route.id);
+  if (!view) {
+    mount(shell.main, h('p', { class: 'muted loading' }, h('span', { class: 'spinner', 'aria-hidden': 'true' }), 'Loading ' + summary.label + '…'));
+    try {
+      view = await api.view(route.id);
+    } catch (err) {
+      return handleError(err);
+    }
+    // Precompute lowercase search text per row once per view.
+    view.search = view.rows.map((r) => r.cells.map((c) => c.t).join('\u0001').toLowerCase());
+    state.cache.set(route.id, view);
+  }
+  if (state.route !== route) return; // user navigated away while loading
+  state.current = view;
+  renderView();
+  shell.main.focus({ preventScroll: true });
+}
+
+// ---------- overview ----------
+
+function viewLabel(id) {
+  return state.views.find((v) => v.id === id)?.label || id;
+}
+
+// ---------- overview dashboard ----------
+
+const STATUS_CLASS = { __proto__: null, ok: 'st-ok', warn: 'st-warn', crit: 'st-crit', muted: 'st-info' };
+const GAUGE_WATCH = 75; // % used: amber from here
+const GAUGE_ACT = 90; //   red from here
+const clamp = (n) => Math.max(0, Math.min(100, Number(n) || 0));
+const gaugeTone = (pct) => (pct >= GAUGE_ACT ? 'crit' : pct >= GAUGE_WATCH ? 'warn' : 'ok');
+
+/** A whole split into parts: thin segments with a 2px gap, plus a legend. */
+function splitBar(parts, label, tall = false) {
+  const total = parts.reduce((n, p) => n + p.n, 0);
+  const bar = h('span', { class: 'split-bar' + (tall ? ' is-tall' : ''), role: 'img',
+    'aria-label': label + ': ' + parts.map((p) => p.n + ' ' + p.label).join(', ') },
+  parts.map((p) => {
+    const seg = h('span', { class: 'split-part ' + (STATUS_CLASS[p.tone] || 'st-seq'), title: p.n + ' ' + p.label },
+      tall && total && p.n / total >= 0.12 ? Math.round((p.n / total) * 100) + '%' : null);
+    seg.style.flexGrow = String(p.n); // CSSOM, allowed by CSP
+    return seg;
+  }));
+  return bar;
+}
+
+function legend(parts, withCounts = true) {
+  return h('span', { class: 'legend' }, parts.map((p) => h('span', {},
+    h('i', { class: 'swatch ' + (STATUS_CLASS[p.tone] || 'st-seq') }), withCounts ? p.n + ' ' + p.label : p.label)));
+}
+
+function gaugeArc(pct, r) {
+  const a = Math.PI * (1 - clamp(pct) / 100);
+  return [60 + r * Math.cos(a), 62 - r * Math.sin(a)].map((v) => v.toFixed(1));
+}
+
+/** A half-circle meter for one value against 100%, with ticks at the thresholds. */
+function gauge(cluster, label, pct) {
+  const tone = gaugeTone(pct);
+  const state = { ok: 'OK', warn: 'Watch', crit: 'Act' }[tone];
+  const tick = (at) => { const [x1, y1] = gaugeArc(at, 40); const [x2, y2] = gaugeArc(at, 56); return `M${x1} ${y1} L${x2} ${y2}`; };
+  const [x, y] = gaugeArc(pct, 48);
+  const title = cluster + ' ' + label + ': ' + pct + '% used (' + state + ')';
+  return h('figure', { class: 'gauge', title },
+    svg('svg', { viewBox: '0 0 120 72', width: 150, height: 90, role: 'img', 'aria-label': title },
+      svg('path', { d: 'M12 62 A48 48 0 0 1 108 62', class: 'g-track', fill: 'none', 'stroke-width': 10, 'stroke-linecap': 'round' }),
+      svg('path', { d: tick(GAUGE_WATCH), class: 'g-tick', 'stroke-width': 1.5 }),
+      svg('path', { d: tick(GAUGE_ACT), class: 'g-tick', 'stroke-width': 1.5 }),
+      pct > 0 ? svg('path', { d: `M12 62 A48 48 0 0 1 ${x} ${y}`, class: 'g-arc ' + STATUS_CLASS[tone], fill: 'none', 'stroke-width': 10, 'stroke-linecap': 'round' }) : null,
+      svg('text', { x: 60, y: 58, 'text-anchor': 'middle', class: 'g-value' }, pct + '%')),
+    h('figcaption', {}, label, tone === 'ok' ? null : h('span', { class: 'g-state ' + STATUS_CLASS[tone] }, state)));
+}
+
+/** Horizontal bars, one hue unless a bar carries a status. pct: values are percentages. */
+function hbars(bars, { pct = false, note = false } = {}) {
+  const max = pct ? 100 : Math.max(1, ...bars.map((b) => b.value));
+  return h('div', { class: 'hbars' }, bars.map((b) => {
+    const fill = h('span', { class: 'hbar-fill ' + (STATUS_CLASS[b.tone] || 'st-seq') });
+    fill.style.width = Math.max(1, (b.value / max) * 100) + '%';
+    const value = note ? b.note : String(b.value);
+    const body = [h('span', { class: 'hbar-label' }, b.label), h('span', { class: 'hbar-track' }, fill), h('span', { class: 'hbar-value mono' }, value)];
+    const title = b.label + ': ' + (pct ? b.value + '% used' : b.value) + (b.note ? ' · ' + b.note : '');
+    return b.view
+      ? h('button', { type: 'button', class: 'hbar', title, onclick: () => go(b.view) }, body)
+      : h('div', { class: 'hbar', title }, body);
+  }));
+}
+
+function panel(title, view, linkText, ...body) {
+  return h('section', { class: 'panel pad' },
+    h('div', { class: 'panel-head flat' }, h('h2', {}, title),
+      view ? h('button', { type: 'button', class: 'link-btn small', onclick: () => go(view) }, linkText + ' →') : null),
+    body);
+}
+
+// Heat shades step at the "watch" threshold so the number on top always
+// reads at 4.5:1: light-to-mid teal with ink below it, deep teal with light
+// text from it (checked in both themes).
+function heatShade(value) {
+  const v = clamp(value);
+  return v < GAUGE_WATCH ? 8 + Math.round((v / GAUGE_WATCH) * 54) : 92 + Math.round(((v - GAUGE_WATCH) / (100 - GAUGE_WATCH)) * 8);
+}
+
+function heatCell(value, what, host) {
+  const cell = h('span', { class: 'heat-v' + (clamp(value) >= GAUGE_WATCH ? ' is-dark' : '') }, host.up ? String(value) : '—');
+  if (host.up) cell.style.background = 'color-mix(in oklab, var(--seq) ' + heatShade(value) + '%, var(--surface))';
+  cell.title = host.name + (host.up ? ' · ' + what + ' ' + value + '%' : ' · not connected');
+  return cell;
+}
+
+function renderCapacity(box, ov) {
+  const pick = state.dashCluster || '';
+  const clusters = (ov.clusters || []).filter((c) => !pick || c.name === pick);
+  const hosts = (ov.dashboard.hostLoad || []).filter((hl) => !pick || hl.cluster === pick);
+  const chips = ['', ...(ov.clusters || []).map((c) => c.name)].map((name) => h('button', {
+    type: 'button', class: 'chip', 'aria-pressed': String(name === pick),
+    onclick: () => { state.dashCluster = name; renderCapacity(box, ov); },
+  }, name || 'All clusters'));
+
+  mount(box,
+    h('div', { class: 'section-head' }, h('h2', {}, 'Capacity'),
+      ov.clusters?.length > 1 ? h('div', { class: 'chips', role: 'group', 'aria-label': 'Cluster' }, chips) : null),
+    h('div', { class: 'split' },
+      h('section', { class: 'panel pad grow-3' },
+        h('div', { class: 'panel-head flat' }, h('h2', {}, 'Cluster capacity'), h('span', { class: 'muted small' }, '% used')),
+        clusters.length ? clusters.map((c) => h('div', { class: 'gauge-row' },
+          h('div', { class: 'stack-2' }, h('strong', {}, c.name), h('span', { class: 'muted small' }, c.meta)),
+          gauge(c.name, 'CPU', c.cpu), gauge(c.name, 'Memory', c.memory), gauge(c.name, 'Storage', c.storage)))
+          : h('p', { class: 'empty' }, 'No clusters in this scan.'),
+        legend([{ label: 'Under ' + GAUGE_WATCH + '%', tone: 'ok' }, { label: GAUGE_WATCH + '–' + (GAUGE_ACT - 1) + '% · watch', tone: 'warn' },
+          { label: GAUGE_ACT + '%+ · act', tone: 'crit' }], false)),
+      h('section', { class: 'panel pad grow-2' },
+        h('div', { class: 'panel-head flat' }, h('h2', {}, 'Host load'),
+          h('button', { type: 'button', class: 'link-btn small', onclick: () => go('hosts') }, 'ESXi hosts →')),
+        hosts.length ? h('div', { class: 'heat' }, hosts.map((hl) => h('button', { type: 'button', class: 'heat-host', onclick: () => go('hosts'), 'aria-label': hl.name + ': CPU ' + hl.cpu + '%, memory ' + hl.memory + '%' },
+          heatCell(hl.cpu, 'CPU', hl), heatCell(hl.memory, 'memory', hl),
+          h('span', { class: 'heat-name' }, hl.name.split('.')[0]))))
+          : h('p', { class: 'empty' }, 'No hosts in this scan.'),
+        h('div', { class: 'heat-key small muted' },
+          h('span', {}, 'Top: CPU · bottom: memory, % used. Deep teal: ' + GAUGE_WATCH + '% or more'),
+          h('span', { class: 'heat-scale', 'aria-hidden': 'true' })))));
+}
+
+function renderOverview() {
+  const ov = state.overview;
+  const dash = ov.dashboard || {};
+  const kpis = ov.kpis.map((k) => h('button', { type: 'button', class: 'kpi', onclick: () => go(k.view) },
+    h('span', { class: 'kpi-label' }, k.label),
+    h('span', { class: 'kpi-value' }, k.value),
+    h('span', { class: 'kpi-sub' }, k.sub),
+    k.parts?.length ? splitBar(k.parts, k.label) : null,
+    k.parts?.length ? legend(k.parts) : null));
+
+  const attention = ov.attention.length
+    ? ov.attention.map((a) => h('button', { type: 'button', class: 'attn', onclick: () => go(a.view) },
+      h('span', { class: 'dot ' + (SEVERITY_DOT[a.severity] || 'd-info') }),
+      h('span', { class: 'visually-hidden' }, { __proto__: null, crit: 'Critical: ', warn: 'Warning: ' }[a.severity] || 'Info: '),
+      h('span', { class: 'attn-text' }, h('span', { class: 'attn-title' }, a.title), h('span', { class: 'attn-sub' }, a.sub)),
+      h('span', { class: 'attn-link' }, viewLabel(a.view) + ' →')))
+    : h('p', { class: 'empty' }, 'No findings. Everything BurrowScope checks looks healthy.');
+
+  const tasks = TASKS.map((t) => h('div', { class: 'task' },
+    h('div', { class: 'stack-4' }, h('strong', {}, t.title), h('span', { class: 'muted small' }, t.desc)),
+    h('div', { class: 'stack-6' }, t.views.filter((id) => state.views.some((v) => v.id === id))
+      .map((id) => h('button', { type: 'button', class: 'link-btn', onclick: () => go(id) }, viewLabel(id))))));
+
+  const top = plugins('overviewTop').map((f) => f(appHost));
+
+  const capacity = h('div', { class: 'stack-12' });
+  const snapAge = dash.snapshotAge || [];
+  const snapMax = Math.max(1, ...snapAge.map((b) => b.value));
+
+  mount(shell.main,
+    h('div', { class: 'page-head' },
+      h('h1', {}, 'Overview'),
+      h('p', { class: 'muted' }, 'What is in ' + ov.server + ', and what needs a look. Click any panel, bar or finding to jump to the rows behind it.')),
+    top,
+    h('div', { class: 'kpis' }, kpis),
+    capacity,
+    h('div', { class: 'section-head' }, h('h2', {}, 'Inventory health')),
+    h('div', { class: 'split' },
+      h('section', { class: 'panel grow-3' },
+        h('div', { class: 'panel-head' }, h('h2', {}, 'Needs attention'), h('span', { class: 'muted small' }, ov.findings + ' findings · worst first')),
+        h('div', { class: 'attn-list' }, attention)),
+      panel('Findings by area', 'health', 'Health checks',
+        dash.findingAreas?.length ? hbars(dash.findingAreas) : h('p', { class: 'empty' }, 'No findings.'))),
+    h('div', { class: 'split' },
+      panel('Fullest datastores', 'datastores', 'Datastores',
+        dash.datastores?.length ? hbars(dash.datastores, { pct: true, note: true }) : h('p', { class: 'empty' }, 'No datastores in this scan.'),
+        legend([{ label: 'OK', tone: 'ok' }, { label: '10–15% free', tone: 'warn' }, { label: 'Under 10% free', tone: 'crit' }], false)),
+      panel('Snapshot age', 'snapshots', 'Snapshots',
+        h('div', { class: 'columns', role: 'img', 'aria-label': 'Snapshots by age: ' + snapAge.map((b) => b.value + ' ' + b.label).join(', ') },
+          snapAge.map((b) => {
+            const col = h('span', { class: 'column-bar ' + (STATUS_CLASS[b.tone] || 'st-seq') });
+            col.style.height = Math.round((b.value / snapMax) * 100) + '%';
+            return h('button', { type: 'button', class: 'column', title: b.value + ' snapshots, ' + b.label, onclick: () => go('snapshots') },
+              h('span', { class: 'column-value' }, String(b.value)), h('span', { class: 'column-plot' }, col), h('span', { class: 'column-label' }, b.label));
+          })),
+        legend([{ label: 'Older than 30 days: consolidate or delete', tone: 'crit' }], false))),
+    h('div', { class: 'split' },
+      panel('Guest operating systems', 'vms', 'Virtual machines',
+        dash.guestOs?.length ? hbars(dash.guestOs) : h('p', { class: 'empty' }, 'No VMs in this scan.')),
+      panel('VMware Tools', 'tools', 'VMware Tools',
+        dash.tools?.length ? [splitBar(dash.tools, 'VMware Tools', true), legend(dash.tools)] : h('p', { class: 'empty' }, 'No VMs in this scan.'))),
+    h('section', { class: 'stack-12' },
+      h('h2', {}, 'Start from a task'),
+      h('div', { class: 'tasks' }, tasks)));
+  renderCapacity(capacity, ov);
+}
+
+// ---------- table view ----------
+
+function renderView() {
+  const v = state.current;
+  const header = h('div', { class: 'view-head' },
+    h('div', { class: 'stack-6' },
+      h('div', { class: 'muted small' }, v.group),
+      h('div', { class: 'title-row' }, h('h1', {}, v.label), h('span', { class: 'tab-badge mono' }, 'RVTools tab: ' + v.tab)),
+      h('p', { class: 'muted desc' }, v.description)),
+    h('div', { class: 'actions' },
+      h('button', { type: 'button', class: 'btn', onclick: () => run(() => download('/api/export/csv/' + encodeURIComponent(v.id))) }, icon('download'), 'Export CSV')));
+
+  const notice = v.collected ? null : h('div', { class: 'notice', role: 'note' }, icon('info'),
+    h('span', {}, isPending(v.id)
+      ? 'Still listing files on your datastores. This view fills in by itself when that is done, and you will get a notice.'
+      : 'Not collected in this scan. ' + (v.note || 'This scan did not include this information.')));
+
+  const tableArea = h('section', { class: 'panel table-panel' });
+  const detailArea = h('aside', { class: 'detail', 'aria-label': 'Row details', hidden: true });
+  shell.tableArea = tableArea;
+  shell.detailArea = detailArea;
+
+  mount(shell.main, header, notice, h('div', { class: 'view-body' }, tableArea, detailArea));
+  renderTable();
+}
+
+function visibleRows(v) {
+  const q = state.query.trim().toLowerCase();
+  let idx = v.rows.map((_, i) => i);
+  if (q) idx = idx.filter((i) => v.search[i].includes(q));
+  if (state.sort) {
+    const { col, dir } = state.sort;
+    const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+    idx.sort((a, b) => {
+      const ca = v.rows[a].cells[col];
+      const cb = v.rows[b].cells[col];
+      const r = ca.n != null && cb.n != null ? ca.n - cb.n : collator.compare(ca.t, cb.t);
+      return dir * r;
+    });
+  }
+  return idx;
+}
+
+function cell(c) {
+  return pill(c.t, c.tone);
+}
+
+function renderTable() {
+  const v = state.current;
+  if (!v || !shell.tableArea) return;
+  const idx = visibleRows(v);
+  const shown = idx.slice(0, state.limit);
+
+  const head = h('tr', {}, v.columns.map((name, col) => {
+    const sorted = state.sort?.col === col ? state.sort.dir : 0;
+    return h('th', { scope: 'col', 'aria-sort': sorted ? (sorted > 0 ? 'ascending' : 'descending') : 'none' },
+      h('button', {
+        type: 'button', class: 'th-btn',
+        onclick: () => {
+          state.sort = sorted === 1 ? { col, dir: -1 } : sorted === -1 ? null : { col, dir: 1 };
+          renderTable();
+        },
+      }, name, icon(sorted > 0 ? 'up' : sorted < 0 ? 'down' : 'sort', 14)));
+  }));
+
+  const rows = shown.map((i) => h('tr', {
+    class: 'row' + (state.selected === i ? ' is-sel' : ''), tabindex: '0', 'data-i': i, 'aria-selected': String(state.selected === i),
+    onclick: () => select(i),
+    onkeydown: (e) => onRowKey(e, i),
+  }, v.rows[i].cells.map((c) => h('td', {}, cell(c)))));
+
+  const body = rows.length ? h('tbody', {}, rows) : h('tbody', {}, h('tr', {}, h('td', { colspan: v.columns.length, class: 'empty' },
+    state.query ? 'No rows match “' + state.query + '”.' : (v.collected ? 'Nothing to show — this scan has no rows for this view.' : 'Not collected for this scan.'))));
+
+  const more = idx.length > shown.length
+    ? h('button', { type: 'button', class: 'link-btn', onclick: () => { state.limit += ROW_PAGE; renderTable(); } }, 'Show ' + Math.min(ROW_PAGE, idx.length - shown.length) + ' more')
+    : null;
+
+  mount(shell.tableArea,
+    h('div', { class: 'table-scroll' }, h('table', { class: 'grid' }, h('thead', {}, head), body)),
+    h('div', { class: 'table-foot' },
+      h('span', {}, 'Showing ' + shown.length + ' of ' + idx.length + (idx.length !== v.rows.length ? ' matching (' + v.rows.length + ' total)' : '') + ' rows'),
+      more,
+      h('span', { class: 'muted' }, 'Click a row (or press Enter) for full details')));
+  renderDetail();
+}
+
+function select(i) {
+  state.selected = i;
+  for (const tr of shell.tableArea.querySelectorAll('tr.row')) {
+    const on = Number(tr.dataset.i) === i;
+    tr.classList.toggle('is-sel', on);
+    tr.setAttribute('aria-selected', String(on));
+  }
+  renderDetail();
+}
+
+function onRowKey(e, i) {
+  if (e.key === 'Enter' || e.key === ' ') {
+    e.preventDefault();
+    select(i);
+  } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    const tr = e.currentTarget[e.key === 'ArrowDown' ? 'nextElementSibling' : 'previousElementSibling'];
+    if (tr) {
+      tr.focus();
+      select(Number(tr.dataset.i));
+    }
+  } else if (e.key === 'Escape') {
+    e.preventDefault();
+    closeDetail();
+  }
+}
+
+function closeDetail() {
+  const prev = state.selected;
+  state.selected = null;
+  for (const tr of shell.tableArea.querySelectorAll('tr.row.is-sel')) {
+    tr.classList.remove('is-sel');
+    tr.setAttribute('aria-selected', 'false');
+  }
+  renderDetail();
+  if (prev != null) shell.tableArea.querySelector(`tr.row[data-i="${Number(prev)}"]`)?.focus();
+}
+
+// ---------- detail panel ----------
+
+function renderDetail() {
+  const v = state.current;
+  const panel = shell.detailArea;
+  if (!v || state.selected == null || !v.rows[state.selected]) {
+    panel.hidden = true;
+    panel.replaceChildren();
+    return;
+  }
+  const i = state.selected;
+  const row = v.rows[i];
+  if (!row.detail && !row.failed) loadDetail(v, i);
+  const sections = row.failed
+    ? h('p', { class: 'muted small' }, 'Could not load details. ',
+      h('button', { type: 'button', class: 'link-btn', onclick: () => { row.failed = false; renderDetail(); } }, 'Retry'))
+    : !row.detail ? h('p', { class: 'muted small' }, 'Loading details…') : row.detail.map((s) => h('section', { class: 'detail-section' },
+    h('h3', {}, s.title),
+    s.fields ? h('dl', { class: 'kv' }, s.fields.map((f) => h('div', { class: 'kv-row' }, h('dt', {}, f.k), h('dd', {}, pill(f.v, f.tone))))) : null,
+    s.columns ? (s.rows?.length
+      ? h('div', { class: 'table-scroll mini' }, h('table', { class: 'grid mini' },
+        h('thead', {}, h('tr', {}, s.columns.map((c) => h('th', { scope: 'col' }, c)))),
+        h('tbody', {}, s.rows.map((r) => h('tr', {}, r.map((c) => h('td', {}, cell(c))))))))
+      : h('p', { class: 'muted small' }, s.empty || 'None')) : null));
+
+  mount(panel,
+    h('div', { class: 'detail-head' },
+      h('div', { class: 'stack-2' }, h('span', { class: 'muted small' }, v.label), h('h2', {}, row.cells[0]?.t || '')),
+      h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Close details', onclick: closeDetail }, icon('close'))),
+    h('div', { class: 'detail-body' }, sections));
+  panel.hidden = false;
+  panel.scrollTop = 0;
+}
+
+// Views arrive without row details (they are most of a view's size), so a
+// row's detail is fetched the first time it is opened, then kept. Row
+// numbers belong to the report revision the view came from; if the report
+// was replaced since (412), every cached view is stale, so reload.
+async function loadDetail(v, i) {
+  const row = v.rows[i];
+  if (row.loading) return;
+  row.loading = true;
+  try {
+    row.detail = (await api.rowDetail(v.id, i, v.rev)).detail;
+  } catch (err) {
+    if (err.status === 412) {
+      state.cache.clear();
+      if (state.current === v) {
+        toast('The scan was updated, so this view was reloaded.');
+        onRoute();
+      }
+      return;
+    }
+    row.failed = true;
+    handleError(err);
+  } finally {
+    row.loading = false;
+  }
+  if (state.current === v && state.selected === i) renderDetail();
+}
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && shell?.detailArea && !shell.detailArea.hidden && !e.defaultPrevented) closeDetail();
+});
+
+start();

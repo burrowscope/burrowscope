@@ -1,0 +1,102 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/burrowscope-gopher-dark.png">
+    <img src="assets/burrowscope-gopher.png" alt="BurrowScope gopher peeking out of its burrow" width="240">
+  </picture>
+</p>
+
+# BurrowScope
+
+[![CI](https://github.com/burrowscope/burrowscope/actions/workflows/ci.yml/badge.svg)](https://github.com/burrowscope/burrowscope/actions/workflows/ci.yml)
+
+A fast, read-only vSphere inventory and health tool — an alternative to
+RVTools that runs on **macOS, Linux and Windows** as a single binary and opens
+in your web browser.
+
+- **30 views** covering the most common RVTools uses: VMs, vCPU, memory,
+  disks, partitions, snapshots, VMware Tools, hosts, clusters, resource pools,
+  datastores, HBAs, multipathing, networking, licenses, builds and more.
+- **Overview first**: headline numbers, a worst-first "Needs attention"
+  list, cluster capacity, and task shortcuts (plan a migration, reclaim
+  storage, audit hygiene, check compliance).
+- **Click any row** for the full record — far more than the table shows (a
+  VM row opens its configuration, CPU/memory settings, disks, NICs, guest
+  partitions, snapshots, media and Tools state).
+- **Export** any view to CSV, everything to one Excel workbook, or the whole
+  scan to JSON to reopen later or on another machine.
+- **Demo data** built in, so you can explore without a vCenter. There is
+  also a static **demo site** (`make demo-site`) with the same sample data
+  and no backend, to show what BurrowScope looks like before installing it.
+  Host the folder anywhere, or run `make demo-serve` to look at it locally.
+- **Local only**: no cloud, no telemetry, no external requests.
+
+## Quick start
+
+```sh
+make build            # → dist/burrowscope (this machine)
+./dist/burrowscope    # starts and opens your default browser
+```
+
+Binaries for other systems: `make linux`, `make mac`, `make windows`, or
+`make cross` for all six (amd64 + arm64 each) into `dist/`. Each platform
+gets the app icon:
+- the Windows `.exe` has it built in;
+- `make mac` also builds `BurrowScope.app` zips;
+- `make linux` also builds tarballs with a desktop launcher (see
+  `INSTALL.txt` inside).
+
+Then enter your vCenter (or ESXi) address and a read-only account — or click
+**Explore with demo data**.
+
+| Flag | Meaning |
+|---|---|
+| *(none)* | Start and open the default browser |
+| `-no-browser` | Don't open a browser; print the private link instead (for SSH sessions, or if no browser launcher is found) |
+| `-demo` | Start with demo data loaded |
+| `-addr 127.0.0.1:7600` | Loopback address/port. Non-loopback addresses are refused. If the default port is busy a free one is picked |
+| `-verbose` | Debug logging, including each HTTP request |
+| `-version` | Print the version |
+| `-container` | Inside a container only: listen on the container's network at the `-addr` port, no browser (the image sets it) |
+
+### In a container
+
+```sh
+make docker
+docker run --rm --name burrowscope -p 127.0.0.1:7600:7600 \
+  --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --pids-limit 128 --memory 2g burrowscope:latest
+docker logs burrowscope 2>&1 | grep token=   # your private link
+```
+
+A 21 MB image with only the binary, run as a non-root user with nothing
+writable. Details: [docs/container.md](docs/container.md).
+
+## Requirements
+
+- Go **1.27.3** to build (pinned in `go.mod`; `GOTOOLCHAIN=auto` fetches it).
+- vCenter Server or ESXi 6.7+ and an account with the **Read-only** role.
+  Two optional privileges fill two more views:
+  - *Global → Licenses* for **Licenses**
+  - *Datastore → Browse datastore* for **Datastore files** and **Orphaned files**
+
+## Documentation
+
+- [Usage](docs/usage.md) — the UI, views, exports and saved scans
+- [Architecture](docs/architecture.md) — how the code is laid out
+- [Security](docs/security.md) — threat model and the controls in place
+- [Development](docs/development.md) — building, testing, linting, releasing
+- [Container](docs/container.md) — the locked-down Docker image
+- [Contributing](CONTRIBUTING.md) (with the [CLA](CLA.md)) and the
+  [security policy](SECURITY.md)
+
+## Status
+
+All 30 views are collected from live vCenter, tested on a 405-VM
+environment. See [TRACKING.md](TRACKING.md) for progress and the roadmap.
+
+## License
+
+[FSL-1.1-ALv2](LICENSE.md) (Functional Source License, Apache 2.0 future
+license). Use it for anything except building a competing commercial
+product; each release becomes Apache 2.0 two years after it ships.
+BurrowScope Pro is a separate, paid edition under its own terms.

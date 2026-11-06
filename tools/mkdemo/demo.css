@@ -1,0 +1,21 @@
+/* SPDX-FileCopyrightText: 2026 Brandon Honeycutt */
+/* SPDX-License-Identifier: FSL-1.1-ALv2 */
+
+/* BurrowScope demo site banner. Uses the app's theme tokens (app.css). */
+.demo-banner {
+  position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 30;
+  display: flex; align-items: center; gap: 9px; max-width: calc(100vw - 24px);
+  padding: 8px 14px; border-radius: 999px;
+  background: var(--side); color: var(--side-ink); border: 1px solid var(--side-hover);
+  box-shadow: 0 8px 24px var(--shadow); font-size: 12.5px; white-space: nowrap; overflow: hidden;
+}
+.demo-dot { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--st-warn); }
+.demo-text { overflow: hidden; text-overflow: ellipsis; }
+.demo-text strong { color: var(--side-strong); }
+.demo-muted { color: var(--side-muted); }
+.demo-link { flex: none; color: var(--side-tab-active); font-weight: 600; text-decoration: none; }
+.demo-link:hover { text-decoration: underline; }
+@media (max-width: 600px) { .demo-muted { display: none; } }
+.demo-file { max-width: 560px; margin: 15vh auto 0; padding: 0 16px; }
+.demo-file h1 { font-size: 22px; margin-bottom: 10px; }
+.demo-file p { color: var(--muted); }

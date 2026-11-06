@@ -1,0 +1,14 @@
+BurrowScope for Linux
+
+Run it directly:  ./burrowscope
+
+To add it to your desktop's application menu (for your user only):
+
+  install -Dm755 burrowscope ~/.local/bin/burrowscope
+  install -Dm644 burrowscope.desktop ~/.local/share/applications/burrowscope.desktop
+  for s in 16 24 32 48 64 128 256 512; do
+    install -Dm644 icons/${s}x${s}/burrowscope.png ~/.local/share/icons/hicolor/${s}x${s}/apps/burrowscope.png
+  done
+
+~/.local/bin must be on your PATH. The launcher opens a terminal window,
+which shows BurrowScope's private link; press Ctrl+C there to quit.

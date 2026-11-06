@@ -1,0 +1,180 @@
+# Architecture
+
+```
+browser (SPA)  ──fetch + Bearer token──▶  internal/server  ──▶  report
+     ▲                                       │    │                  ▲
+     │ embedded static files (web/)          │    └─ internal/export │
+     └───────────────────────────────────────┘                       │
+                                            inventory.Inventory ─────┘
+                                                  ▲        ▲        ▲
+                                    internal/vsphere   demo   saved-scan JSON
+                                      (govmomi)
+```
+
+One data model, three sources. Every source produces an
+`inventory.Inventory`; every view, row detail and finding is derived from it
+by `report.Build`. So live scans, demo data and imported scans behave the
+same, and the report logic is tested without a vCenter.
+
+## Layout
+
+| Path | Responsibility |
+|---|---|
+| `cmd/burrowscope` | The free edition's `main`: `app.Main(edition.Free())` |
+| `app` | The program: flags, loopback (or container) listener, token, browser launch, graceful shutdown |
+| `edition` | Plug-in points for other editions (see *Editions*) |
+| `inventory` | Plain data model of one scan; JSON shape of saved scans (`SchemaVersion`) |
+| `internal/vsphere` | Read-only collector: login (TLS with optional SHA-256 certificate pinning), one container view, property retrieval per object type |
+| `demo` | Deterministic demo inventory that exercises every view and finding |
+| `report` | Pure functions: inventory → 30 views, row details, findings, overview |
+| `internal/export` | CSV (formula-safe) and a minimal XLSX writer |
+| `internal/server` | HTTP API, static file serving, security middleware |
+| `internal/browser` | Opens the default browser per OS without a shell |
+| `internal/logbuf` | slog handler that keeps the last 5,000 log lines (all levels) for the live log, and passes lines on to the terminal at its own level |
+| `internal/version` | Build metadata set by `-ldflags` |
+| `web` | Embeds `web/static` (HTML, CSS, vanilla JS modules; no build step) |
+| `tools/mkicons` | Build-time only: draws the app icon into `assets/icon` (PNG, ICO, ICNS) |
+| `tools/mkdemo` | Build-time only: the static demo site (see *Demo site*) |
+| `packaging` | macOS `.app` Info.plist and launcher, Linux `.desktop` file and install notes |
+
+## Collection
+
+`vsphere.Session.Collect` creates one recursive container view from the root
+folder and retrieves only the properties it needs, type by type, in
+dependency order (names and parents → clusters → datastores → distributed
+switches → hosts → resource pools → VMs → licenses). Later steps resolve
+references collected earlier (host → cluster, LUN → datastore, port-group
+key → name). Optional sections (licenses, pools, distributed switches) that
+fail for lack of privileges are recorded in `NotCollected` and shown as
+"not collected" instead of failing the scan.
+
+Datastore files are listed **after the scan is loaded**, because large
+datastores can take many minutes:
+- `Collect` returns the inventory with the *files* and *orphans* views
+  marked pending, plus a `vsphere.FileScan`.
+- The server runs it in the background (`startFileScan`, 30 min budget),
+  while the user already works with everything else. `/api/state` lists
+  the pending views, and the SPA polls it, shows "Listing datastore
+  files…", and gives a notice when they arrive.
+- `FileScan.Run` returns a *copy* of the inventory, and the server swaps it
+  in only if that scan is still loaded. A newer scan, Disconnect or
+  shutdown cancels it.
+
+Each accessible datastore is searched with the datastore browser (4 in
+parallel, 5 min timeout each), with one log line per datastore. Files are
+compared with the set of paths every VM's `layoutEx` and config
+reference, and unreferenced disks and configs are marked orphaned. When a
+section is skipped, `NotCollectedReasons` records why (e.g. the missing
+privilege), and the view shows that text.
+
+Snapshot size is estimated from `layoutEx`: each snapshot's state/memory
+files plus the delta disks created between it and its parent; the current
+snapshot also carries the live delta.
+
+## Reports
+
+`report.specs` is the single list of views (ID, group, label, RVTools tab,
+description, columns, builder). Builders return rows of `Cell`s (text, tone,
+optional numeric sort key) and a detail of sections — field lists or small
+tables — so the UI renders any view generically. Findings come from
+`index.findings()` and are grouped by rule for the Overview.
+
+Row details are built **on demand**. A row keeps a function that builds its
+detail, and `/api/views/{id}` sends cells only. The SPA fetches
+`/api/views/{id}/rows/{n}?rev=…` (`n` is the row's position in the view)
+the first time a row is opened, and keeps it. `rev` comes with the view:
+the server bumps it whenever it replaces the report (a scan, datastore
+files arriving, an edition extension changing it). A stale `rev` gets 412, and the SPA reloads the
+view instead of showing another row's detail. Details are most of a view's
+size, and one VM's detail used to be built for every view that lists the
+VM. With 20,000 VMs this took the report build from 1.7 s to 0.15 s, and
+the VMs view from 44 MB to 3 MB.
+
+The Overview is a dashboard. `Overview.KPIs` carry `Parts` (the split bar
+under each tile), and `Overview.Dashboard` (`dashboard.go`) holds:
+- per-host load;
+- findings by area;
+- the 8 fullest datastores;
+- snapshot age buckets;
+- the top guest OSes, with the rest folded into "Other";
+- the VMware Tools split.
+
+All of it is a snapshot of one scan; there are no trends, because scans
+aren't kept. Status colours on the charts (`--st-ok`, `--st-warn`,
+`--st-crit` in `app.css`) were checked for colour-blind separation in both
+themes. Gauges turn amber at 75% and red at 90%.
+
+## Editions
+
+The free edition is this repository. A paid edition (BurrowScope Pro) is a
+separate program in its own private repository: it imports this module
+and calls `app.Main` with an `edition.Edition` whose `Ext` adds features.
+This repository never contains Pro code.
+
+`inventory`, `report`, `demo`, `edition` and `app` are public packages for
+that reason; everything else stays in `internal/`. An `edition.Extension`:
+- registers API routes under `/api/ext/`, behind the same Host, Origin and
+  token checks as the built-in API;
+- `Augment`s every report the server builds, e.g. adding a view with
+  `report.AddView` (`report/extend.go` exposes row and cell builders and
+  the views' own formatting);
+- reports its state to the page in `/api/state` (`ext`), and resets it
+  when the scan is closed;
+- serves its browser modules at `/ext/`; `/api/state` lists them in
+  `edition.scripts`, and the page imports them at startup. They register
+  sidebar groups, top-bar actions and an Overview banner through
+  `web/static/plugins.js`, and build DOM with `h()` like the rest of the
+  app.
+
+The server calls the extension through `edition.Host`: the loaded scan,
+`Rebuild`, the busy check, and `DecodeScan` (the import checks).
+
+Without an extension, the top bar shows Pro features as placeholders with a
+**Pro** tag (`PRO_FEATURES` in `app.js`); an extension's action with the same
+key replaces one.
+
+## Container
+
+`Dockerfile` builds a static binary into an empty (`scratch`) image that
+runs as UID 65532 with `-container`. That flag listens on every interface of
+the container's own network, at the `-addr` port, and doesn't open a
+browser. It needs the image's `BURROWSCOPE_CONTAINER=1` and a runtime
+marker (`/.dockerenv` or `/run/.containerenv`); otherwise it is refused,
+because outside a container it would put BurrowScope on the network. The documented run command
+publishes the port to the host's loopback only. See `docs/container.md`.
+
+## Frontend
+
+Vanilla ES modules, no framework and no bundler, embedded with `go:embed`.
+
+- `dom.js` — the only way the app creates DOM: `h()` writes text nodes and
+  whitelisted attributes; `icon()` draws a fixed SVG set.
+- `api.js` — token bootstrap and `fetch` wrapper; downloads go through
+  `fetch` so the token stays in a header.
+- `app.js` — state, hash routing (`#/overview`, `#/view/<id>`), screens.
+
+The app always lands on Overview after loading a scan.
+
+## Demo site
+
+`make demo-site` builds `dist/demo-site`: a static copy of the app that
+needs no BurrowScope server, so it can be hosted anywhere (e.g. GitHub
+Pages) to show would-be users what the app looks like. `tools/mkdemo`:
+- starts the real server in-process with demo data loaded, and records
+  every read-only API response: state, overview, every view, every row's
+  detail, the live log, and every export file (`downloads/`);
+- copies the embedded app and adds `demo.js` and `demo.css` to
+  `index.html`.
+
+`demo.js` is a classic script, so it runs before the app's module. It
+replaces `fetch` for `/api/*` and answers from `demo-data.json`. Anything
+that would scan, import or close the scan is refused with a
+message, which the app shows as a notice. It also puts a "Demo" banner
+with a "Get BurrowScope" link (`DEMO_LINK`) at the bottom of the page. The
+site uses relative paths, so it works from a subpath. It is generated, not
+committed: rebuild it after UI or report changes.
+
+It must be served over HTTP: from `file://`, browsers block the app's
+module script and `fetch`. Opened that way, `demo.js` says so instead of
+leaving a blank page. `make demo-serve` builds it and serves it on
+loopback (`127.0.0.1:7650`) for a local look.

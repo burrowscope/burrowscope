@@ -1,0 +1,60 @@
+# Running BurrowScope in a container
+
+The image holds only the BurrowScope binary and CA certificates. There is no
+shell or package manager. It runs as a non-root user and writes nothing to
+disk.
+
+## Build
+
+```sh
+make docker            # burrowscope:<version> and burrowscope:latest
+```
+
+## Run
+
+```sh
+docker run --rm --name burrowscope \
+  -p 127.0.0.1:7600:7600 \
+  --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --pids-limit 128 --memory 2g \
+  burrowscope:latest
+```
+
+Then get your private link from the log and open it on the same machine:
+
+```sh
+docker logs burrowscope 2>&1 | grep token=
+```
+
+Or use `compose.yaml` (same settings): `docker compose up -d`, then
+`docker compose logs burrowscope | grep token=`.
+
+What the flags do:
+
+| Flag | Why |
+|---|---|
+| `-p 127.0.0.1:7600:7600` | Only this machine can reach BurrowScope. **Don't** publish it on all interfaces: the free edition has no login beyond the private link, over plain HTTP. Keep the host port the same as the container port (7600), or the page is refused. |
+| `--read-only` | Nothing in the container can be changed. BurrowScope needs no writable files. |
+| `--cap-drop ALL` | No Linux capabilities. |
+| `--security-opt no-new-privileges` | Nothing can gain privileges. |
+| `--pids-limit`, `--memory` | Caps in case of a runaway or a hostile scan file. A large scan needs a few hundred MB; 2 GB leaves room. |
+
+To use another port, change both sides and the address:
+`-p 127.0.0.1:8080:8080 burrowscope:latest -addr 127.0.0.1:8080`.
+
+## Notes
+
+- The image starts BurrowScope with `-container` (and sets
+  `BURROWSCOPE_CONTAINER=1`, which that flag requires). It listens on the
+  container's own network at the `-addr` port and doesn't open a browser.
+  Outside a container the flag is refused.
+- **Don't** use `--network host`: the container then listens on the host's
+  own interfaces, the whole LAN included.
+- vCenters with a publicly trusted certificate verify against the bundled
+  CA certificates. A self-signed certificate is checked and pinned in the
+  app, as on the desktop. Pins and Recent are kept in your browser.
+- Saved scans and exports download through your browser, so nothing needs
+  a volume.
+- Anyone who can run `docker logs` can read the private link. On most
+  systems that is root and the `docker` group.
+- Stop it with `docker stop burrowscope`.

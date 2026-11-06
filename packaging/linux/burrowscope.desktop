@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=BurrowScope
+GenericName=vSphere inventory
+Comment=Read-only vSphere inventory in your browser
+Exec=burrowscope
+Icon=burrowscope
+Terminal=true
+Categories=System;Network;

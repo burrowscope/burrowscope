@@ -1,0 +1,99 @@
+// SPDX-FileCopyrightText: 2026 Brandon Honeycutt
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+// The static demo site (make demo-site): served from a subpath, as GitHub
+// Pages would, with no BurrowScope server behind it.
+
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright-core';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const site = resolve(here, '../../dist/demo-site');
+const artifacts = join(here, 'artifacts');
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml' };
+
+let http, base, browser, page;
+const errors = [];
+
+before(async () => {
+  assert.ok(existsSync(join(site, 'index.html')), `${site} missing: run make demo-site first`);
+  mkdirSync(artifacts, { recursive: true });
+  http = createServer((req, res) => {
+    const path = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+    if (!path.startsWith('/burrowscope/')) return res.writeHead(404).end();
+    const file = normalize(join(site, path.slice('/burrowscope/'.length) || 'index.html'));
+    if (!file.startsWith(site + sep) || !existsSync(file)) return res.writeHead(404).end();
+    res.writeHead(200, { 'Content-Type': TYPES[extname(file)] || 'application/octet-stream' }).end(readFileSync(file));
+  });
+  await new Promise((r) => http.listen(0, '127.0.0.1', r));
+  base = `http://127.0.0.1:${http.address().port}/burrowscope/`;
+  browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {});
+  page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, acceptDownloads: true });
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
+  page.on('dialog', async (d) => { errors.push('native dialog: ' + d.message()); await d.dismiss(); });
+});
+
+after(async () => {
+  await browser?.close();
+  http?.close();
+});
+
+test('the demo opens on Overview with the demo banner, no server needed', async () => {
+  await page.goto(base);
+  await page.waitForSelector('text=Needs attention');
+  await page.waitForSelector('.demo-banner');
+  assert.match(await page.textContent('.demo-banner'), /Demo/);
+  assert.match(await page.getAttribute('.demo-link', 'href'), /^https:\/\//);
+  await page.screenshot({ path: join(artifacts, 'demo-overview.png') });
+});
+
+test('views and row details load from the recorded data', async () => {
+  await page.click('.nav-group-btn:has-text("Compute")');
+  await page.click('.nav-item:has-text("Virtual machines")');
+  await page.waitForSelector('.view-head h1:has-text("Virtual machines")');
+  await page.click('table.grid tbody tr.row >> nth=1');
+  await page.waitForSelector('.detail:not([hidden]) .detail-section');
+  assert.ok((await page.$$('.detail .kv-row')).length > 5);
+  await page.screenshot({ path: join(artifacts, 'demo-vm-detail.png') });
+});
+
+test('exports download real files', async () => {
+  const [dl] = await Promise.all([page.waitForEvent('download'), page.click('button:has-text("Export CSV")')]);
+  assert.match(dl.suggestedFilename(), /^burrowscope-.*-vms-.*\.csv$/);
+  const text = readFileSync(await dl.path(), 'utf8');
+  assert.match(text.split('\n')[0], /Name/);
+});
+
+test('the live log shows the recorded lines', async () => {
+  await page.goto(base + '#/logs');
+  await page.waitForSelector('.log-row');
+});
+
+test('actions that need a server are refused with an in-app notice', async () => {
+  await page.goto(base);
+  await page.waitForSelector('text=Needs attention');
+  await page.locator('.actions').getByRole('button', { name: 'Close', exact: true }).click();
+  await page.click('dialog.confirm[open] .confirm-ok');
+  await page.waitForSelector('.toast');
+  assert.match(await page.textContent('.toast'), /demo/i);
+  await page.waitForSelector('text=Needs attention'); // still showing the scan
+});
+
+test('opened from disk, it says to use a web server instead of a blank page', async () => {
+  const disk = await browser.newPage();
+  await disk.goto('file://' + join(site, 'index.html'));
+  await disk.waitForSelector('.demo-file h1');
+  assert.match(await disk.textContent('.demo-file'), /make demo-serve/);
+  await disk.screenshot({ path: join(artifacts, 'demo-file.png') });
+  await disk.close();
+});
+
+test('no console errors or native dialogs', () => {
+  assert.deepEqual(errors, []);
+});

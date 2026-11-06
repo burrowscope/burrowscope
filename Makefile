@@ -1,0 +1,160 @@
+# BurrowScope build. Run `make help` for targets.
+
+BINARY   := burrowscope
+PKG      := github.com/burrowscope/burrowscope
+VERSION  ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+COMMIT   ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
+LDFLAGS  := -s -w -X $(PKG)/internal/version.Version=$(VERSION) -X $(PKG)/internal/version.Commit=$(COMMIT)
+DIST     := dist
+BIN      := $(CURDIR)/bin
+
+# Pinned tool versions, installed into ./bin by `make tools` with this
+# module's Go toolchain (tools built with an older Go cannot analyze it).
+GOSEC_VERSION         := v2.30.0
+GOVULNCHECK_VERSION   := v1.9.0
+GOLANGCI_LINT_VERSION := v2.15.0
+ACTIONLINT_VERSION    := v1.7.12
+GOWINRES_VERSION      := v0.3.3
+
+export CGO_ENABLED := 0
+
+.PHONY: help build run docker spdx-check demo demo-site demo-serve test cover e2e e2e-setup lint fmt fmt-check vet js-check sec vuln check tools icons linux mac windows cross clean tidy
+
+help: ## Show this help
+	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  \033[36m%-11s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+
+build: ## Build for this machine into ./dist
+	go build -trimpath -ldflags '$(LDFLAGS)' -o $(DIST)/$(BINARY)$(shell go env GOEXE) ./cmd/$(BINARY)
+
+docker: ## Build the locked-down container image burrowscope:$(VERSION) (see docs/container.md)
+	docker build --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) -t $(BINARY):$(VERSION) -t $(BINARY):latest .
+
+run: build ## Build and run (opens your browser)
+	$(DIST)/$(BINARY)$(shell go env GOEXE)
+
+demo: build ## Build and run with demo data loaded
+	$(DIST)/$(BINARY)$(shell go env GOEXE) -demo
+
+# The demo site is generated, not committed: rerun this after UI or report
+# changes. Set DEMO_LINK for the banner's "Get BurrowScope" link.
+DEMO_LINK ?= https://github.com/burrowscope/burrowscope
+demo-site: ## Build the static demo site (sample data, no backend) into ./dist/demo-site
+	TZ=UTC go run -trimpath -ldflags '$(LDFLAGS)' ./tools/mkdemo -out $(DIST)/demo-site -link '$(DEMO_LINK)'
+
+demo-serve: ## Build the demo site and serve it at http://127.0.0.1:7650/ (it won't run from file://)
+	TZ=UTC go run -trimpath -ldflags '$(LDFLAGS)' ./tools/mkdemo -out $(DIST)/demo-site -link '$(DEMO_LINK)' -serve 127.0.0.1:7650
+
+test: ## Run tests with the race detector
+	CGO_ENABLED=1 go test -race -count=1 ./...
+
+e2e-setup: ## Install the browser test dependencies and Chromium (once)
+	cd test/e2e && npm ci --no-audit --no-fund && npx playwright-core install chromium
+
+e2e: build demo-site ## Browser end-to-end tests: the real binary and the demo site (needs node)
+	cd test/e2e && npm test
+
+cover: ## Run tests and print coverage per package
+	go test -count=1 -cover ./...
+
+fmt: ## Format Go code
+	gofmt -s -w .
+
+fmt-check: ## Fail if Go code is not formatted
+	@out=$$(gofmt -s -l .); if [ -n "$$out" ]; then echo "not gofmt'd:"; echo "$$out"; exit 1; fi
+
+vet: ## go vet
+	go vet ./...
+
+js-check: ## Syntax-check the web app (needs node)
+	@for f in web/static/*.js; do node --check $$f || exit 1; done
+	@! grep -nE 'innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function' web/static/*.js || \
+		(echo "unsafe DOM API found in web/static (see docs/security.md)"; exit 1)
+
+lint: ## golangci-lint, and actionlint for the CI workflow
+	$(BIN)/golangci-lint run ./...
+	$(BIN)/actionlint
+
+sec: ## gosec static security scan
+	$(BIN)/gosec -quiet ./...
+
+vuln: ## govulncheck: known vulnerabilities in code paths we use
+	$(BIN)/govulncheck ./...
+
+spdx-check: ## Fail if a source file has no SPDX license header
+	@missing=$$(git ls-files '*.go' '*.js' '*.mjs' '*.css' '*.sh' '*.html' | xargs grep -L 'SPDX-License-Identifier'); \
+		if [ -n "$$missing" ]; then echo "missing SPDX header (see CONTRIBUTING.md):"; echo "$$missing"; exit 1; fi
+
+check: fmt-check vet js-check spdx-check lint sec vuln test ## Everything CI runs
+
+tools: ## Install pinned analysis tools into ./bin
+	GOBIN=$(BIN) go install github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VERSION)
+	GOBIN=$(BIN) go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
+	GOBIN=$(BIN) go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
+	GOBIN=$(BIN) go install github.com/rhysd/actionlint/cmd/actionlint@$(ACTIONLINT_VERSION)
+	GOBIN=$(BIN) go install github.com/tc-hib/go-winres@$(GOWINRES_VERSION)
+
+# The generated icons and Windows resources are committed, so a plain
+# `go build` needs no tools. Rerun this only when the icon changes.
+icons: ## Redraw the app icon and regenerate the Windows .syso resources
+	go run ./tools/mkicons -out assets/icon
+	$(BIN)/go-winres simply --icon assets/icon/burrowscope.ico --arch amd64,arm64 --manifest cli \
+		--product-name BurrowScope --file-description "BurrowScope - read-only vSphere inventory" \
+		--original-filename burrowscope.exe --out cmd/$(BINARY)/rsrc
+
+# $(call cross_build,GOOS,GOARCH) builds dist/burrowscope-GOOS-GOARCH[.exe].
+# CGO is off, so every platform builds from any machine. Windows builds are
+# GUI programs (no console window on double-click); run from cmd or
+# PowerShell they reattach to that console (cmd/burrowscope/console_windows.go).
+define cross_build
+	GOOS=$(1) GOARCH=$(2) go build -trimpath -ldflags '$(LDFLAGS)$(if $(filter windows,$(1)), -H=windowsgui)' -o $(DIST)/$(BINARY)-$(1)-$(2)$(if $(filter windows,$(1)),.exe) ./cmd/$(BINARY)
+endef
+
+# $(call linux_pkg,GOARCH) packs the binary, a desktop launcher and icons
+# into dist/burrowscope-linux-GOARCH.tar.gz (see packaging/linux/INSTALL.txt).
+define linux_pkg
+	rm -rf $(DIST)/pkg/burrowscope-linux-$(1)
+	mkdir -p $(DIST)/pkg/burrowscope-linux-$(1)
+	cp $(DIST)/$(BINARY)-linux-$(1) $(DIST)/pkg/burrowscope-linux-$(1)/$(BINARY)
+	cp packaging/linux/burrowscope.desktop packaging/linux/INSTALL.txt $(DIST)/pkg/burrowscope-linux-$(1)/
+	for s in 16 24 32 48 64 128 256 512; do \
+		install -Dm644 assets/icon/burrowscope-$$s.png $(DIST)/pkg/burrowscope-linux-$(1)/icons/$${s}x$$s/burrowscope.png; \
+	done
+	tar -C $(DIST)/pkg -czf $(DIST)/burrowscope-linux-$(1).tar.gz burrowscope-linux-$(1)
+endef
+
+# $(call mac_app,GOARCH) wraps the binary in BurrowScope.app (icon, and a
+# launcher that runs it in Terminal) as dist/burrowscope-darwin-GOARCH-app.zip.
+define mac_app
+	rm -rf $(DIST)/pkg/darwin-$(1)
+	mkdir -p $(DIST)/pkg/darwin-$(1)/BurrowScope.app/Contents/MacOS $(DIST)/pkg/darwin-$(1)/BurrowScope.app/Contents/Resources
+	cp $(DIST)/$(BINARY)-darwin-$(1) $(DIST)/pkg/darwin-$(1)/BurrowScope.app/Contents/Resources/$(BINARY)
+	cp assets/icon/burrowscope.icns $(DIST)/pkg/darwin-$(1)/BurrowScope.app/Contents/Resources/
+	install -m755 packaging/macos/launcher.sh $(DIST)/pkg/darwin-$(1)/BurrowScope.app/Contents/MacOS/BurrowScope
+	sed 's/@VERSION@/$(VERSION)/g' packaging/macos/Info.plist > $(DIST)/pkg/darwin-$(1)/BurrowScope.app/Contents/Info.plist
+	rm -f $(DIST)/burrowscope-darwin-$(1)-app.zip
+	cd $(DIST)/pkg/darwin-$(1) && zip -qry ../../burrowscope-darwin-$(1)-app.zip BurrowScope.app
+endef
+
+linux: ## Build Linux binaries (amd64, arm64) and desktop tarballs into ./dist
+	$(call cross_build,linux,amd64)
+	$(call cross_build,linux,arm64)
+	$(call linux_pkg,amd64)
+	$(call linux_pkg,arm64)
+
+mac: ## Build macOS binaries (Intel amd64, Apple silicon arm64) and .app zips into ./dist
+	$(call cross_build,darwin,amd64)
+	$(call cross_build,darwin,arm64)
+	$(call mac_app,amd64)
+	$(call mac_app,arm64)
+
+windows: ## Build Windows binaries (amd64, arm64) into ./dist
+	$(call cross_build,windows,amd64)
+	$(call cross_build,windows,arm64)
+
+cross: linux mac windows ## Build for Linux, macOS and Windows
+
+tidy: ## go mod tidy
+	go mod tidy
+
+clean: ## Remove build output
+	rm -rf $(DIST)

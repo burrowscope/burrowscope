@@ -1,0 +1,274 @@
+// SPDX-FileCopyrightText: 2026 Brandon Honeycutt
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+// Package app is the BurrowScope program: flags, the loopback listener,
+// the private link, the browser launch and shutdown. Each edition's
+// command is a one-line main that calls Main.
+package app
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"strconv"
+	"syscall"
+	"time"
+
+	"github.com/burrowscope/burrowscope/edition"
+	"github.com/burrowscope/burrowscope/internal/browser"
+	"github.com/burrowscope/burrowscope/internal/logbuf"
+	"github.com/burrowscope/burrowscope/internal/server"
+	"github.com/burrowscope/burrowscope/internal/version"
+	"github.com/burrowscope/burrowscope/web"
+)
+
+const (
+	defaultAddr = "127.0.0.1:7600"
+	// idleQuit: without a terminal (the Windows app) there is no Ctrl+C,
+	// so BurrowScope quits this long after its last browser tab closed.
+	idleQuit = 5 * time.Minute
+)
+
+// Main runs BurrowScope as the given edition with the process's arguments
+// and returns the exit code.
+func Main(ed edition.Edition) int {
+	hasConsole := attachConsole()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	err := run(ctx, ed, os.Args[1:], os.Stdout, os.Stderr, hasConsole)
+	stop()
+	if err != nil {
+		if !hasConsole {
+			showMessage("BurrowScope", "BurrowScope could not start: "+err.Error())
+		}
+		fmt.Fprintln(os.Stderr, "burrowscope:", err)
+		return 1
+	}
+	return 0
+}
+
+type options struct {
+	addr      string
+	noBrowser bool
+	demo      bool
+	verbose   bool
+	version   bool
+	container bool
+}
+
+func parseFlags(args []string, stderr io.Writer) (options, error) {
+	var o options
+	fs := flag.NewFlagSet("burrowscope", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.StringVar(&o.addr, "addr", defaultAddr, "loopback address to listen on (127.0.0.1, ::1 or localhost, with port)")
+	fs.BoolVar(&o.noBrowser, "no-browser", false, "do not open a web browser; print the link instead")
+	fs.BoolVar(&o.demo, "demo", false, "start with demo data loaded")
+	fs.BoolVar(&o.verbose, "verbose", false, "log debug detail, including every HTTP request")
+	fs.BoolVar(&o.version, "version", false, "print the version and exit")
+	fs.BoolVar(&o.container, "container", false, "run inside a container: listen on all of the container's interfaces at the -addr port, and don't open a browser (refused outside a container)")
+	fs.Usage = func() {
+		fmt.Fprintf(stderr, "Usage: burrowscope [flags]\n\nStarts BurrowScope and opens it in your default browser.\n\nFlags:\n")
+		fs.PrintDefaults()
+	}
+	return o, fs.Parse(args)
+}
+
+// run starts BurrowScope and blocks until it is told to stop: Ctrl+C, the
+// Quit button, or (without a console) no open page for idleQuit.
+func run(ctx context.Context, ed edition.Edition, args []string, stdout, stderr io.Writer, hasConsole bool) error {
+	opts, err := parseFlags(args, stderr)
+	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if opts.version {
+		fmt.Fprintf(stdout, "burrowscope %s %s (%s)\n", ed.Name, version.Version, version.Commit)
+		return nil
+	}
+
+	level := slog.LevelInfo
+	if opts.verbose {
+		level = slog.LevelDebug
+	}
+	// The live log in the app keeps every level; the terminal shows level.
+	logs := logbuf.New()
+	log := slog.New(logs.Handler(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: level})))
+	ctx, quit := context.WithCancel(ctx)
+	defer quit()
+	if os.Geteuid() == 0 {
+		log.Warn("running as root is not needed and not recommended; run BurrowScope as a normal user")
+	}
+
+	var ln net.Listener
+	if opts.container {
+		ln, err = listenContainer(ctx, opts.addr)
+		opts.noBrowser = true // there is no desktop in a container
+	} else {
+		ln, err = listen(ctx, opts.addr, log)
+	}
+	if err != nil {
+		return err
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	// In a container the listener is on every interface; the link is the
+	// one the user opens on the host, where the port is published.
+	ip := ln.Addr().(*net.TCPAddr).IP.String()
+	if opts.container {
+		ip = "127.0.0.1"
+	}
+	base := "http://" + net.JoinHostPort(ip, strconv.Itoa(port)) + "/"
+
+	var app *server.Server
+	cfg := server.Config{
+		Port: port, Static: web.Static(), Log: log,
+		OnTokenRotated: func(token string) {
+			fmt.Fprintf(stdout, "\nAccess was reset. Your new private link:\n\n  %s#token=%s\n\n", base, token)
+			if !hasConsole {
+				go showMessage("BurrowScope", "Access was reset because the launch link was used twice. Your new private link:\n\n"+base+"#token="+token)
+			}
+		},
+		Logs:    logs,
+		OnQuit:  quit,
+		Edition: ed,
+	}
+	if !hasConsole {
+		// No terminal to read the link from: show it instead of leaving the
+		// "link expired" page as a dead end.
+		cfg.OnBootExpired = func() {
+			go showMessage("BurrowScope", "The browser took too long to open BurrowScope, so its launch link expired. Open this private link instead:\n\n"+base+"#token="+app.Token())
+		}
+	}
+	app = server.New(cfg)
+	if opts.demo {
+		app.LoadDemo()
+	}
+
+	httpSrv := &http.Server{
+		Handler:           app.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       5 * time.Minute,  // saved-scan uploads can be large
+		WriteTimeout:      20 * time.Minute, // a connect request waits for the whole scan
+		IdleTimeout:       2 * time.Minute,
+		MaxHeaderBytes:    64 << 10,
+		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
+	}
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- httpSrv.Serve(ln) }()
+
+	fmt.Fprintf(stdout, "BurrowScope %s %s is running at %s\n", ed.Name, version.Version, base)
+	if opts.container {
+		fmt.Fprintf(stdout, "Publish port %d to the host's loopback only, at the same number (docker run -p 127.0.0.1:%d:%d).\n", port, port, port)
+	}
+	stopHint := "Press Ctrl+C to quit."
+	if opts.container {
+		stopHint = "Stop the container to quit."
+	}
+	fmt.Fprintf(stdout, "Your private link (keep it to yourself):\n\n  %s#token=%s\n\n%s\n", base, app.Token(), stopHint)
+	if !opts.noBrowser {
+		// The browser gets a one-time code, not the token: launcher
+		// arguments are visible to other users on this machine.
+		if err := browser.Open(ctx, base+"#boot="+app.BootCode()); err != nil {
+			log.Warn("could not open a browser; open the link above yourself", "err", err)
+			if !hasConsole {
+				go showMessage("BurrowScope", "Could not open your web browser. Open this private link yourself:\n\n"+base+"#token="+app.Token())
+			}
+		}
+	}
+	if !hasConsole {
+		go app.WatchIdle(ctx, idleQuit, quit)
+	}
+
+	select {
+	case err := <-serveErr:
+		return err
+	case <-ctx.Done():
+	}
+	fmt.Fprintln(stdout, "\nShutting down…")
+	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	app.Shutdown(shutdownCtx)
+	if err := httpSrv.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+// listen binds a loopback address. BurrowScope refuses to listen on any
+// other interface: the UI accepts vCenter credentials and must not be
+// reachable from the network. If the default port is busy, a free one is
+// picked so a second copy can still start.
+func listen(ctx context.Context, addr string, log *slog.Logger) (net.Listener, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, fmt.Errorf("invalid -addr %q: %w", addr, err)
+	}
+	if host == "localhost" {
+		host = "127.0.0.1" // do not trust name resolution for this
+	}
+	if ip := net.ParseIP(host); ip == nil || !ip.Equal(net.IPv4(127, 0, 0, 1)) && !ip.Equal(net.IPv6loopback) {
+		return nil, fmt.Errorf("-addr must be 127.0.0.1, ::1 or localhost (got %q): BurrowScope is never exposed to the network", host)
+	}
+	lc := net.ListenConfig{Control: exclusiveBind}
+	ln, err := lc.Listen(ctx, "tcp", net.JoinHostPort(host, port))
+	// Any failure on the default port (usually "in use"; the error type
+	// differs per OS) falls back to a free port.
+	if err != nil && addr == defaultAddr {
+		log.Info("default port unavailable, picking a free one", "port", port, "err", err)
+		ln, err = lc.Listen(ctx, "tcp", net.JoinHostPort(host, "0"))
+	}
+	if err != nil {
+		return nil, fmt.Errorf("listen on %s: %w", addr, err)
+	}
+	return ln, nil
+}
+
+// listenContainer binds every interface of the container's own network, at
+// the port of addr. Only the container runtime decides what reaches it,
+// so the documented run command publishes it to the host's loopback only.
+// Outside a container this would expose BurrowScope to the network, so it
+// is refused there.
+func listenContainer(ctx context.Context, addr string) (net.Listener, error) {
+	if !inContainer() {
+		return nil, errors.New("-container is only for the BurrowScope container image (Docker or Podman, with " + containerEnv + "=1); on a desktop, run BurrowScope without it")
+	}
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, fmt.Errorf("invalid -addr %q: %w", addr, err)
+	}
+	if port == "0" {
+		return nil, errors.New("-container needs a fixed port, so it can be published")
+	}
+	var lc net.ListenConfig
+	ln, err := lc.Listen(ctx, "tcp", net.JoinHostPort("", port))
+	if err != nil {
+		return nil, fmt.Errorf("listen on port %s: %w", port, err)
+	}
+	return ln, nil
+}
+
+// containerEnv must be set (to 1) for -container; the image sets it. A
+// runtime marker alone is not enough: toolbox and distrobox sessions have
+// one too, yet share the host's network.
+const containerEnv = "BURROWSCOPE_CONTAINER"
+
+// inContainer reports whether this process runs in a Docker or Podman
+// container that opted in to container mode.
+func inContainer() bool {
+	if os.Getenv(containerEnv) != "1" {
+		return false
+	}
+	for _, marker := range []string{"/.dockerenv", "/run/.containerenv"} {
+		if _, err := os.Stat(marker); err == nil {
+			return true
+		}
+	}
+	return false
+}

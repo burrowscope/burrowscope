@@ -1,0 +1,715 @@
+// SPDX-FileCopyrightText: 2026 Brandon Honeycutt
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+// Package server is BurrowScope's local HTTP server: it serves the embedded
+// single-page app and the JSON API the app talks to.
+//
+// The server is only for the user who started it. It listens on loopback,
+// checks the Host header, and requires a per-run bearer token on every API
+// call (see middleware.go and docs/security.md).
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/burrowscope/burrowscope/demo"
+	"github.com/burrowscope/burrowscope/edition"
+	"github.com/burrowscope/burrowscope/internal/export"
+	"github.com/burrowscope/burrowscope/internal/logbuf"
+	"github.com/burrowscope/burrowscope/internal/version"
+	"github.com/burrowscope/burrowscope/internal/vsphere"
+	"github.com/burrowscope/burrowscope/inventory"
+	"github.com/burrowscope/burrowscope/report"
+)
+
+const (
+	maxConnectBody = 16 << 10
+	maxImportBody  = 256 << 20
+	collectTimeout = 15 * time.Minute
+	// filesTimeout bounds listing datastore files, which runs after the
+	// scan has been loaded (see startFileScan).
+	filesTimeout = 30 * time.Minute
+
+	// Caps on imported scans, well above real environments, so a crafted
+	// file cannot make report building (clusters × VMs) run for hours.
+	maxImportVMs      = 200_000
+	maxImportHosts    = 20_000
+	maxImportClusters = 2_000
+	maxImportOther    = 2_000_000
+)
+
+// Config configures a Server.
+type Config struct {
+	// Port is the TCP port the listener is bound to; it decides which Host
+	// and Origin headers are accepted.
+	Port int
+	// Token is the API token; empty means generate one.
+	Token  string
+	Static fs.FS
+	Log    *slog.Logger
+	// Now is the clock; nil means time.Now.
+	Now func() time.Time
+	// OnTokenRotated is called with the new token when the launch link is
+	// redeemed twice and the old token is revoked.
+	OnTokenRotated func(token string)
+	// OnBootExpired is called once if the launch link expires before any
+	// browser used it (e.g. the browser took minutes to start). Without a
+	// terminal, that is the only way the user can learn the private link.
+	OnBootExpired func()
+	// Logs, when set, is served by /api/logs for the live log view.
+	Logs *logbuf.Buffer
+	// OnQuit, when set, is called (once per request) when the user clicks
+	// Quit; it should shut the process down.
+	OnQuit func()
+	// Edition is the running edition; its extension, if any, adds routes,
+	// views and browser modules.
+	Edition edition.Edition
+}
+
+// Server holds the current scan. At most one scan is loaded at a time.
+type Server struct {
+	auth    *auth
+	static  fs.FS
+	log     *slog.Logger
+	now     func() time.Time
+	hosts   map[string]bool
+	origins map[string]bool
+
+	busy atomic.Bool // a collection is running
+
+	mu      sync.RWMutex
+	session *vsphere.Session // nil unless the scan is live
+	inv     *inventory.Inventory
+	rep     *report.Report
+	// rev changes whenever rep is replaced. Row numbers in row-detail
+	// requests belong to one rev, since rows can move between reports.
+	rev uint64
+	// pending lists views still being collected in the background, and
+	// stopFiles cancels that collection; both nil when nothing runs.
+	pending   []string
+	stopFiles context.CancelFunc
+	closing   bool // shutting down: start no background work
+
+	logs     *logbuf.Buffer
+	onQuit   func()
+	edition  edition.Edition
+	lastSeen atomic.Int64 // UnixNano of the last signed-in request
+
+	// life ends at Shutdown, cancelling any scan still running so its
+	// vCenter session is logged out before the process exits.
+	life    context.Context
+	endLife context.CancelFunc
+
+	// buildMu serializes everything that rebuilds the report, so an
+	// extension's rebuild and a scan finishing at the same time cannot
+	// lose either.
+	buildMu sync.Mutex
+}
+
+// New returns a server for the given config.
+func New(cfg Config) *Server {
+	now := cfg.Now
+	if now == nil {
+		now = time.Now
+	}
+	s := &Server{auth: newAuth(cfg.Token, now(), cfg.OnTokenRotated, cfg.OnBootExpired), static: cfg.Static, log: cfg.Log, now: now, hosts: map[string]bool{}, origins: map[string]bool{}}
+	s.life, s.endLife = context.WithCancel(context.Background())
+	s.logs, s.onQuit, s.edition = cfg.Logs, cfg.OnQuit, cfg.Edition
+	s.lastSeen.Store(now().UnixNano())
+	for _, h := range []string{"127.0.0.1", "localhost", "[::1]"} {
+		hp := h + ":" + strconv.Itoa(cfg.Port)
+		s.hosts[hp] = true
+		s.origins["http://"+hp] = true
+	}
+	return s
+}
+
+// Handler returns the server's root handler.
+func (s *Server) Handler() http.Handler {
+	api := http.NewServeMux()
+	api.HandleFunc("GET /api/state", s.handleState)
+	api.HandleFunc("POST /api/connect", s.handleConnect)
+	api.HandleFunc("POST /api/demo", s.handleDemo)
+	api.HandleFunc("POST /api/import", s.handleImport)
+	api.HandleFunc("POST /api/refresh", s.handleRefresh)
+	api.HandleFunc("POST /api/disconnect", s.handleDisconnect)
+	api.HandleFunc("GET /api/logs", s.handleLogs)
+	api.HandleFunc("POST /api/ping", s.handlePing)
+	api.HandleFunc("POST /api/quit", s.handleQuit)
+	api.HandleFunc("GET /api/overview", s.handleOverview)
+	api.HandleFunc("GET /api/views", s.handleViews)
+	api.HandleFunc("GET /api/views/{id}", s.handleView)
+	api.HandleFunc("GET /api/views/{id}/rows/{n}", s.handleRowDetail)
+	api.HandleFunc("GET /api/export/csv/{id}", s.handleExportCSV)
+	api.HandleFunc("GET /api/export/xlsx", s.handleExportXLSX)
+	api.HandleFunc("GET /api/export/json", s.handleExportJSON)
+	if ext := s.edition.Ext; ext != nil {
+		ext.Routes(api, host{s})
+	}
+	api.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) { writeError(w, http.StatusNotFound, "no such endpoint") })
+
+	root := http.NewServeMux()
+	root.Handle("POST /api/session", s.originGuard(http.HandlerFunc(s.handleSession)))
+	root.Handle("/api/", s.originGuard(s.tokenGuard(api)))
+	// The app's static files hold no data, so they need no token; every
+	// piece of inventory comes from the guarded API.
+	root.Handle("/", getOnly(http.FileServerFS(s.static)))
+	if ext := s.edition.Ext; ext != nil {
+		root.Handle("/ext/", getOnly(http.StripPrefix("/ext/", http.FileServerFS(ext.Assets()))))
+	}
+
+	return securityHeaders(s.hostCheck(accessLog(s.log, root)))
+}
+
+// LoadDemo replaces the current scan with demo data.
+func (s *Server) LoadDemo() { s.load(demo.Inventory(s.now()), nil) }
+
+// Shutdown is Close for when the process exits: a scan that finishes
+// afterwards starts no background work on the closed session.
+func (s *Server) Shutdown(ctx context.Context) {
+	s.mu.Lock()
+	s.closing = true
+	s.mu.Unlock()
+	s.endLife()
+	s.Close(ctx)
+}
+
+// Close logs out of any live vSphere session.
+func (s *Server) Close(ctx context.Context) {
+	s.mu.Lock()
+	sess := s.session
+	s.session = nil
+	s.stopFileScanLocked()
+	s.mu.Unlock()
+	if sess != nil {
+		if err := sess.Logout(ctx); err != nil {
+			s.log.Warn("vSphere logout failed", "err", err)
+		}
+	}
+}
+
+func getOnly(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) load(inv *inventory.Inventory, sess *vsphere.Session) {
+	s.buildMu.Lock()
+	defer s.buildMu.Unlock()
+	rep := s.build(inv)
+	s.mu.Lock()
+	if s.closing && sess != nil {
+		// The scan finished after Shutdown already logged out: don't
+		// keep a session nobody will close.
+		s.mu.Unlock()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = sess.Logout(ctx)
+		return
+	}
+	old := s.session
+	s.inv, s.rep, s.session = inv, rep, sess
+	s.rev++
+	s.stopFileScanLocked() // it belongs to the scan being replaced
+	s.mu.Unlock()
+	if old != nil && old != sess {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_ = old.Logout(ctx)
+		}()
+	}
+}
+
+// startFileScan lists datastore files in the background for the scan just
+// loaded as inv, then rebuilds the report with them. Until then the
+// user works with everything else, and /api/state reports the views as
+// pending. A newer scan, disconnect or shutdown cancels it.
+func (s *Server) startFileScan(fs *vsphere.FileScan, inv *inventory.Inventory) {
+	ctx, cancel := context.WithTimeout(context.Background(), filesTimeout)
+	s.mu.Lock()
+	if s.inv != inv || s.closing { // replaced, or shutting down, before we got here
+		s.mu.Unlock()
+		cancel()
+		return
+	}
+	s.pending, s.stopFiles = fs.Views(), cancel
+	s.mu.Unlock()
+	go func() {
+		defer cancel()
+		next := fs.Run(ctx, inv)
+		if next == nil {
+			return
+		}
+		s.buildMu.Lock()
+		defer s.buildMu.Unlock()
+		s.mu.RLock()
+		current := s.inv
+		s.mu.RUnlock()
+		if current != inv {
+			return
+		}
+		rep := s.build(next)
+		s.mu.Lock()
+		s.inv, s.rep, s.pending, s.stopFiles = next, rep, nil, nil
+		s.rev++
+		s.mu.Unlock()
+	}()
+}
+
+// stopFileScanLocked cancels a background file scan. Caller holds s.mu.
+func (s *Server) stopFileScanLocked() {
+	if s.stopFiles != nil {
+		s.stopFiles()
+	}
+	s.pending, s.stopFiles = nil, nil
+}
+
+// build derives the report, plus whatever the edition's extension adds.
+// Callers hold buildMu.
+func (s *Server) build(inv *inventory.Inventory) *report.Report {
+	rep := report.Build(inv, s.now())
+	if ext := s.edition.Ext; ext != nil {
+		ext.Augment(rep, inv)
+	}
+	return rep
+}
+
+// rebuild rebuilds the loaded scan's report, e.g. after an extension's
+// state changed. It returns false if no scan is loaded.
+func (s *Server) rebuild() bool {
+	s.buildMu.Lock()
+	defer s.buildMu.Unlock()
+	s.mu.RLock()
+	inv := s.inv
+	s.mu.RUnlock()
+	if inv == nil {
+		return false
+	}
+	rep := s.build(inv)
+	s.mu.Lock()
+	s.rep = rep
+	s.rev++
+	s.mu.Unlock()
+	return true
+}
+
+func (s *Server) current() (*inventory.Inventory, *report.Report, *vsphere.Session) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.inv, s.rep, s.session
+}
+
+// ---- handlers ----
+
+type stateResponse struct {
+	Version   string            `json:"version"`
+	Edition   editionInfo       `json:"edition"`
+	Loaded    bool              `json:"loaded"`
+	Busy      bool              `json:"busy"`
+	Live      bool              `json:"live"`
+	Source    *inventory.Source `json:"source,omitempty"`
+	ViewCount int               `json:"viewCount"`
+	// Pending lists view IDs still being collected in the background.
+	Pending []string `json:"pending,omitempty"`
+	// Ext is the edition extension's own state.
+	Ext any `json:"ext,omitempty"`
+}
+
+type editionInfo struct {
+	Name string `json:"name"`
+	// Scripts are module URLs the page imports to add the edition's UI.
+	Scripts []string `json:"scripts,omitempty"`
+}
+
+func (s *Server) handleState(w http.ResponseWriter, _ *http.Request) {
+	inv, rep, sess := s.current()
+	resp := stateResponse{Version: version.Version, Edition: editionInfo{Name: s.edition.Name}, Busy: s.busy.Load(), Live: sess != nil}
+	if inv != nil {
+		resp.Loaded, resp.Source, resp.ViewCount = true, &inv.Source, len(rep.Views)
+	}
+	if ext := s.edition.Ext; ext != nil {
+		for _, p := range ext.Scripts() {
+			resp.Edition.Scripts = append(resp.Edition.Scripts, "/ext/"+p)
+		}
+		resp.Ext = ext.State()
+	}
+	s.mu.RLock()
+	resp.Pending = s.pending
+	s.mu.RUnlock()
+	writeJSON(w, http.StatusOK, resp)
+}
+
+type connectRequest struct {
+	Server   string `json:"server"`
+	Username string `json:"username"`
+	Password string `json:"password"`
+	// Fingerprint pins a certificate this computer does not trust (SHA-256).
+	Fingerprint string `json:"fingerprint"`
+}
+
+func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
+	var req connectRequest
+	if !decodeJSON(w, r, maxConnectBody, &req) {
+		return
+	}
+	if _, err := vsphere.ParseServer(req.Server); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if strings.TrimSpace(req.Username) == "" {
+		writeError(w, http.StatusBadRequest, "username is required")
+		return
+	}
+	if _, err := vsphere.ParseFingerprint(req.Fingerprint); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.collect(w, r, func(ctx context.Context) (*vsphere.Session, error) {
+		return vsphere.Connect(ctx, vsphere.Credentials{
+			Server: req.Server, Username: strings.TrimSpace(req.Username), Password: req.Password, Fingerprint: req.Fingerprint,
+		})
+	})
+}
+
+func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
+	_, _, sess := s.current()
+	if sess == nil {
+		writeError(w, http.StatusConflict, "only a live connection can be refreshed")
+		return
+	}
+	s.collect(w, r, func(context.Context) (*vsphere.Session, error) { return sess, nil })
+}
+
+// collect runs one scan. Only one may run at a time.
+func (s *Server) collect(w http.ResponseWriter, r *http.Request, open func(context.Context) (*vsphere.Session, error)) {
+	if !s.busy.CompareAndSwap(false, true) {
+		writeError(w, http.StatusConflict, "a scan is already running")
+		return
+	}
+	defer s.busy.Store(false)
+
+	ctx, cancel := context.WithTimeout(r.Context(), collectTimeout)
+	defer cancel()
+	defer context.AfterFunc(s.life, cancel)()
+	sess, err := open(ctx)
+	if err != nil {
+		s.log.Info("vSphere connect failed", "err", err)
+		var cert *vsphere.UntrustedCertError
+		if errors.As(err, &cert) {
+			writeJSON(w, http.StatusBadGateway, untrustedResponse(cert))
+			return
+		}
+		writeError(w, http.StatusBadGateway, friendlyError(err))
+		return
+	}
+	s.log.Info("scanning", "server", sess.Server(), "user", sess.Username())
+	inv, files, err := sess.Collect(ctx, s.log)
+	if err != nil {
+		s.log.Warn("scan failed", "server", sess.Server(), "err", err)
+		_, _, cur := s.current()
+		if cur != sess {
+			_ = sess.Logout(context.WithoutCancel(ctx))
+		}
+		writeError(w, http.StatusBadGateway, friendlyError(err))
+		return
+	}
+	s.load(inv, sess)
+	if files != nil {
+		s.startFileScan(files, inv)
+	}
+	s.log.Info("scan complete", "server", sess.Server(), "vms", len(inv.VMs), "hosts", len(inv.Hosts), "took", inv.Source.Duration.Round(time.Second))
+	s.handleState(w, r)
+}
+
+// certInfo is an untrusted certificate, shown so the user can check its
+// fingerprint and pin it. Subject and issuer come from the server and are
+// untrusted text.
+type certInfo struct {
+	Host        string `json:"host"`
+	Fingerprint string `json:"fingerprint"`
+	Subject     string `json:"subject"`
+	Issuer      string `json:"issuer"`
+	NotAfter    string `json:"notAfter"`
+	Expired     bool   `json:"expired"`
+	Changed     bool   `json:"changed"`
+}
+
+type untrustedCertResponse struct {
+	Error       string   `json:"error"`
+	Certificate certInfo `json:"certificate"`
+}
+
+func untrustedResponse(c *vsphere.UntrustedCertError) untrustedCertResponse {
+	msg := "This computer does not trust the certificate of " + c.Host + ". Check its fingerprint before you trust it."
+	if c.Changed {
+		msg = "The certificate of " + c.Host + " is not the one you trusted before. If nobody replaced it, someone may be intercepting the connection."
+	}
+	return untrustedCertResponse{Error: msg, Certificate: certInfo{
+		Host: c.Host, Fingerprint: c.Fingerprint, Subject: c.Subject, Issuer: c.Issuer,
+		NotAfter: c.NotAfter.UTC().Format("2006-01-02"), Expired: time.Now().After(c.NotAfter), Changed: c.Changed,
+	}}
+}
+
+func friendlyError(err error) string {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "The scan took too long and was stopped."
+	case errors.Is(err, context.Canceled):
+		return "The scan was cancelled."
+	}
+	var dns *net.DNSError
+	if errors.As(err, &dns) {
+		return "Could not find that server name: " + dns.Name
+	}
+	return err.Error()
+}
+
+// notBusy refuses state changes while a scan runs, so a finishing scan
+// cannot resurrect a session the user just closed or replaced.
+func (s *Server) notBusy(w http.ResponseWriter) bool {
+	if s.busy.Load() {
+		writeError(w, http.StatusConflict, "a scan is running; wait for it to finish")
+		return false
+	}
+	return true
+}
+
+func (s *Server) handleDemo(w http.ResponseWriter, r *http.Request) {
+	if !s.notBusy(w) {
+		return
+	}
+	s.LoadDemo()
+	s.handleState(w, r)
+}
+
+// decodeScan reads a saved scan from the request. Scan files are
+// untrusted (anyone can send you one), so size and shape are checked.
+func decodeScan(w http.ResponseWriter, r *http.Request) (*inventory.Inventory, bool) {
+	var inv inventory.Inventory
+	if !decodeJSON(w, r, maxImportBody, &inv) {
+		return nil, false
+	}
+	if inv.SchemaVersion != inventory.SchemaVersion {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("unsupported scan file version %d (expected %d)", inv.SchemaVersion, inventory.SchemaVersion))
+		return nil, false
+	}
+	other := len(inv.ResourcePools) + len(inv.Datastores) + len(inv.DVSwitches) + len(inv.DVPortGroups) + len(inv.Licenses) + len(inv.Files)
+	if len(inv.VMs) > maxImportVMs || len(inv.Hosts) > maxImportHosts || len(inv.Clusters) > maxImportClusters || other > maxImportOther {
+		writeError(w, http.StatusRequestEntityTooLarge, "this scan file is larger than BurrowScope supports")
+		return nil, false
+	}
+	inv.Source.Kind = inventory.SourceImported
+	return &inv, true
+}
+
+func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
+	if !s.notBusy(w) {
+		return
+	}
+	inv, ok := decodeScan(w, r)
+	if !ok {
+		return
+	}
+	s.load(inv, nil)
+	s.handleState(w, r)
+}
+
+func (s *Server) handleDisconnect(w http.ResponseWriter, r *http.Request) {
+	if !s.notBusy(w) {
+		return
+	}
+	s.Close(r.Context())
+	s.unload()
+	s.handleState(w, r)
+}
+
+// unload forgets the scan and the extension's per-scan state.
+func (s *Server) unload() {
+	s.buildMu.Lock()
+	defer s.buildMu.Unlock()
+	s.mu.Lock()
+	s.inv, s.rep = nil, nil
+	s.rev++
+	s.mu.Unlock()
+	if ext := s.edition.Ext; ext != nil {
+		ext.Reset()
+	}
+}
+
+func (s *Server) report(w http.ResponseWriter) (*inventory.Inventory, *report.Report, bool) {
+	inv, rep, _ := s.current()
+	if rep == nil {
+		writeError(w, http.StatusConflict, "no scan loaded")
+		return nil, nil, false
+	}
+	return inv, rep, true
+}
+
+func (s *Server) handleOverview(w http.ResponseWriter, _ *http.Request) {
+	if _, rep, ok := s.report(w); ok {
+		writeJSON(w, http.StatusOK, rep.Overview)
+	}
+}
+
+func (s *Server) handleViews(w http.ResponseWriter, _ *http.Request) {
+	if _, rep, ok := s.report(w); ok {
+		writeJSON(w, http.StatusOK, rep.Summaries())
+	}
+}
+
+func (s *Server) view(w http.ResponseWriter, r *http.Request) (report.View, *inventory.Inventory, bool) {
+	inv, rep, ok := s.report(w)
+	if !ok {
+		return report.View{}, nil, false
+	}
+	v, ok := rep.View(r.PathValue("id"))
+	if !ok {
+		writeError(w, http.StatusNotFound, "no such view")
+		return report.View{}, nil, false
+	}
+	return v, inv, true
+}
+
+// handleView sends a view with the report revision its rows belong to.
+func (s *Server) handleView(w http.ResponseWriter, r *http.Request) {
+	s.mu.RLock()
+	rep, rev := s.rep, s.rev
+	s.mu.RUnlock()
+	if rep == nil {
+		writeError(w, http.StatusConflict, "no scan loaded")
+		return
+	}
+	v, ok := rep.View(r.PathValue("id"))
+	if !ok {
+		writeError(w, http.StatusNotFound, "no such view")
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		report.View
+		Rev uint64 `json:"rev"`
+	}{v, rev})
+}
+
+// handleRowDetail serves one row's detail panel. n is the row's position
+// in the view as /api/views/{id} returned it, and rev that response's rev:
+// if the report has been replaced since (e.g. datastore files arrived), the
+// rows may have moved, so 412 tells the page to reload the view.
+func (s *Server) handleRowDetail(w http.ResponseWriter, r *http.Request) {
+	s.mu.RLock()
+	rep, rev := s.rep, s.rev
+	s.mu.RUnlock()
+	if rep == nil {
+		writeError(w, http.StatusConflict, "no scan loaded")
+		return
+	}
+	if r.URL.Query().Get("rev") != strconv.FormatUint(rev, 10) {
+		writeError(w, http.StatusPreconditionFailed, "the scan has changed since this view was loaded")
+		return
+	}
+	n, err := strconv.Atoi(r.PathValue("n"))
+	detail, found := rep.RowDetail(r.PathValue("id"), n)
+	if err != nil || !found {
+		writeError(w, http.StatusNotFound, "no such row")
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		Detail []report.Section `json:"detail"`
+	}{detail})
+}
+
+func (s *Server) handleExportCSV(w http.ResponseWriter, r *http.Request) {
+	v, inv, ok := s.view(w, r)
+	if !ok {
+		return
+	}
+	attachment(w, "text/csv; charset=utf-8", fileName(inv, v.ID, "csv"))
+	if err := export.CSV(w, v); err != nil {
+		s.log.Warn("csv export", "err", err)
+	}
+}
+
+func (s *Server) handleExportXLSX(w http.ResponseWriter, _ *http.Request) {
+	inv, rep, ok := s.report(w)
+	if !ok {
+		return
+	}
+	attachment(w, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", fileName(inv, "all", "xlsx"))
+	if err := export.XLSX(w, rep); err != nil {
+		s.log.Warn("xlsx export", "err", err)
+	}
+}
+
+func (s *Server) handleExportJSON(w http.ResponseWriter, _ *http.Request) {
+	inv, _, ok := s.report(w)
+	if !ok {
+		return
+	}
+	attachment(w, "application/json", fileName(inv, "scan", "json"))
+	if err := json.NewEncoder(w).Encode(inv); err != nil {
+		s.log.Warn("json export", "err", err)
+	}
+}
+
+// fileName builds a download name from safe characters only, so it can be
+// placed in Content-Disposition without quoting issues.
+func fileName(inv *inventory.Inventory, what, ext string) string {
+	server := strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '.' {
+			return r
+		}
+		return '_'
+	}, inv.Source.Server)
+	if len(server) > 64 {
+		server = server[:64]
+	}
+	return fmt.Sprintf("burrowscope-%s-%s-%s.%s", server, what, inv.Source.CollectedAt.Format("20060102-1504"), ext)
+}
+
+func attachment(w http.ResponseWriter, contentType, name string) {
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
+}
+
+// ---- JSON helpers ----
+
+func decodeJSON(w http.ResponseWriter, r *http.Request, limit int64, dst any) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
+	if err := dec.Decode(dst); err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
+		} else {
+			writeError(w, http.StatusBadRequest, "invalid JSON body")
+		}
+		return false
+	}
+	return true
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
+}

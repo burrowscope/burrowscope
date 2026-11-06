@@ -1,0 +1,295 @@
+# Security
+
+BurrowScope handles vCenter credentials and a full description of your
+infrastructure, and it runs a web server on your machine. This page lists
+what it defends against and how.
+
+## Threat model
+
+| Threat | Example |
+|---|---|
+| Malicious websites in the same browser | A page you visit tries to call `http://127.0.0.1:7600/api/…` (CSRF), re-points its own domain at 127.0.0.1 (DNS rebinding), or frames the app (clickjacking) |
+| Other users or processes on the same machine | Another account on a shared jump host connects to your BurrowScope port to read your scan or use your live vCenter session |
+| Hostile inventory data | Anyone allowed to edit a VM sets its name or annotation to `<img onerror=…>` or `=HYPERLINK(…)` |
+| Hostile saved scans | Someone sends you a crafted `.json` scan |
+| Credential exposure | The password ends up in a log, error message, URL or browser storage |
+| Network attackers | Interception between BurrowScope and vCenter |
+
+## Controls
+
+### Reachability
+- **Loopback only.** `-addr` must be `127.0.0.1`, `::1` or `localhost`
+  (`localhost` is pinned to 127.0.0.1, not resolved). There is no option to
+  listen on the network.
+- **Exclusive bind on Windows** (`SO_EXCLUSIVEADDRUSE`). Without it, another
+  user could bind the same port with `SO_REUSEADDR` and serve a fake login
+  page. Unix kernels already prevent this across users.
+- **Host header check** — only `127.0.0.1:<port>`, `localhost:<port>` and
+  `[::1]:<port>` are accepted (HTTP 421 otherwise). This stops DNS
+  rebinding.
+
+### Authentication: per-run bearer token, no cookies
+- A 256-bit random API token is generated at each start.
+- **The browser is never launched with the token.** Launcher arguments are
+  visible to other users (`ps`, `/proc/<pid>/cmdline`, Task Manager), so
+  the browser gets a separate **one-time code** (`#boot=…`). It is valid for
+  2 minutes and can be redeemed once through `POST /api/session` for the
+  token.
+  - If the code is redeemed a **second** time within those 2 minutes,
+    someone raced you for it. The token is rotated, which revokes whoever
+    got it. An error is logged, and a fresh link is printed in the terminal.
+    After 2 minutes the code is simply expired. It may still be visible on
+    the browser's command line, but it can't revoke your session.
+  - If the code expires before any browser used it (a browser that took
+    minutes to start), the Windows app, which has no terminal, shows the
+    token link in a message box once. A code that was used and then
+    leaked never triggers it.
+- The terminal shows the token link (`#token=…`) for `-no-browser` use and
+  recovery. Only people who can read your terminal see it.
+- Secrets travel in the URL **fragment**. Fragments are never sent over
+  HTTP, so they don't appear in logs, proxies or `Referer` headers. The app
+  removes them from the address bar and keeps the token in
+  `sessionStorage`: scoped to the exact origin (port included), and gone
+  when the tab closes.
+- Every `/api/` call needs `Authorization: Bearer <token>`, compared in
+  constant time.
+- **Why not a cookie:** browsers send cookies for `127.0.0.1` to *every* port
+  on that host. Any other local web server (including one run by another
+  user) would receive the session cookie and could replay it. A header
+  token is only sent by our own page.
+- Static files (HTML/CSS/JS) hold no data and are served without the token.
+
+### Cross-origin protection
+- A cross-site page can't attach the `Authorization` header without a CORS
+  preflight, and the server sends no CORS headers, so CSRF fails. On top of
+  that:
+- requests marked `Sec-Fetch-Site: cross-site` or `same-site` (another port
+  on this host) are refused;
+- an `Origin` header has to be one of this server's loopback origins
+  (`127.0.0.1`, `localhost` or `[::1]` on this port);
+- request bodies have to be `application/json`, which HTML forms can't send.
+
+### Browser hardening (every response)
+`Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+`Referrer-Policy: no-referrer`, `Cross-Origin-Opener-Policy`,
+`Cross-Origin-Resource-Policy`, `Cross-Origin-Embedder-Policy`,
+`Permissions-Policy`, `Cache-Control: no-store`.
+
+### XSS
+- The app builds all DOM through `h()` in `web/static/dom.js`. Inventory
+  values only ever become **text nodes**. Attributes come from a whitelist,
+  `href` can only be an in-page `#anchor`, and status colors map through a
+  fixed tone → class table.
+- Charts (the Overview gauges) are built with `s()` in the same file. It
+  allows only a few SVG elements (`svg`, `path`, `text`, `g`, `title`) and
+  geometry attributes. Their values are computed numbers, and labels are
+  text nodes.
+- No inline scripts or styles anywhere; the CSP would block injected ones
+  anyway. Bar widths and heat shades are set through CSSOM
+  (`el.style.width`), which CSP allows; no `style=` attributes are
+  written.
+- `make js-check` fails the build if `innerHTML`, `outerHTML`,
+  `insertAdjacentHTML`, `document.write`, `eval(` or `new Function` show up.
+- Covered by a browser test that imports a scan full of HTML/script payloads
+  and checks they render as literal text with no new elements and no
+  dialogs.
+
+### Spreadsheet injection
+- **CSV:** cells beginning with `=`, `+`, `-`, `@`, tab or CR get a leading
+  `'`. The exception is a numeric cell whose text is exactly a number (such
+  as `-5`), which is written as is so spreadsheets read it as a number.
+- **XLSX:** BurrowScope's own writer emits only inline-string cells and
+  numeric cells. A numeric cell's content is a Go `float64` formatted by
+  `strconv`, and non-finite values fall back to text. There is no code path
+  that writes a formula, and inventory text never lands in a numeric cell.
+  Text is clipped to Excel's 32,767-character cell limit, and a view
+  longer than Excel's 1,048,576 rows ends with a row saying how many rows
+  were left out (export that view as CSV for all of them). Past either
+  limit Excel would call the file corrupt.
+
+### Input limits
+- Connect body ≤ 16 KiB; saved-scan import ≤ 256 MiB; header ≤ 64 KiB;
+  read-header timeout 10 s.
+- The server field accepts only `host` or `host:port` (hostname or IP; no
+  scheme, path, query, userinfo or whitespace). The connection always goes
+  to `https://<host>/sdk`.
+- Imports have to match `SchemaVersion` and stay under object-count caps
+  (VMs, hosts, clusters, other). Their content is rendered as text like any
+  other inventory.
+- Report building is linear in the size of the scan. Cross-references
+  (files per datastore, port groups per switch, VMs and datastores per
+  cluster) are indexed once, so a crafted file can't make it multiply two
+  large lists. A test builds a 20,000-object inventory with 200,000 files
+  in about 2 s. Overview findings are grouped with a set per rule, and a
+  test builds 200,000 VMs that all raise the same finding.
+- Row details are built only when a row is opened, so a view sends cells
+  only. A crafted scan with a million files still makes a ~100 MB *files*
+  view, and the server needs ~1.5 GB to hold its report. That is bounded by
+  the object-count caps, and accepted: opening a hostile scan is what you
+  chose to do, and a real scan that size is rare.
+- Only one scan runs at a time (409 otherwise). Scans time out after 15 min.
+  Datastore file listing then runs in the background for up to 30 min. A
+  new scan, Disconnect or shutdown cancels it, and a result for a scan that
+  is no longer loaded is discarded.
+- While a scan runs, Disconnect, Import and Demo are refused, and so are an
+  edition extension's changes (`Host.NotBusy`). That way a
+  finishing scan can't bring back a session you just closed.
+
+### Editions
+- An edition extension (BurrowScope Pro) is compiled into its own binary;
+  nothing is loaded at run time from outside the binary.
+- Its routes are registered on the guarded API mux under `/api/ext/`, so
+  they get the Host, Origin, `Sec-Fetch-Site`, JSON-body and token checks
+  like every other route. Scan files it reads go through
+  `Host.DecodeScan`: the same size, `SchemaVersion` and object-count caps
+  as an import.
+- Its browser modules are served from `/ext/` (GET only, no data, like the
+  app's own files) under the same CSP. The page only imports `/ext/…js`
+  paths that `/api/state` lists. The modules build DOM with `h()`.
+- The free edition's Pro placeholders show the website name as text; the
+  app still has no external links (`h()` only allows in-page `href`s).
+
+### Container (`-container`)
+- `-container` listens on every interface **of the container's network
+  namespace** at a fixed port. It needs both the image's opt-in
+  (`BURROWSCOPE_CONTAINER=1`) and a runtime marker (`/.dockerenv` or
+  `/run/.containerenv`). A marker alone isn't enough: toolbox and distrobox
+  sessions have one but share the host's network.
+- **Unsupported:** `--network host`, or publishing without the `127.0.0.1:`
+  prefix. Either puts the API on the LAN over plain HTTP, guarded only by
+  the token; BurrowScope can't detect it from inside.
+- The documented command publishes the port to the host's loopback only
+  (`-p 127.0.0.1:7600:7600`). Publishing it on all interfaces would expose
+  the API over plain HTTP, guarded only by the token; don't. The Host check
+  still requires `127.0.0.1`, `localhost` or `[::1]` with that port, so the
+  host port must match the container port.
+- The image is `scratch` plus the binary and CA certificates: no shell, no
+  package manager. It runs as UID 65532. The documented run uses
+  `--read-only`, `--cap-drop ALL`, `--security-opt no-new-privileges`, a
+  PID limit and a memory limit. BurrowScope writes nothing to disk, so the
+  read-only root needs no exceptions.
+- The token is printed to the container's log. Anyone who can read
+  `docker logs` (usually anyone in the `docker` group, who is root-equivalent
+  anyway) can sign in.
+
+### App endpoints
+- `/api/logs` (the live log), `/api/ping` (the page's heartbeat) and
+  `/api/quit` sit behind the same token, Origin and Host checks as every
+  other API route. `/api/quit` only stops this process. A cross-site page
+  can't trigger it, because it can't send the token.
+- The log buffer always records debug detail, whatever the terminal's
+  level. It holds the last 5,000 lines in memory, each line clipped to
+  2,000 characters. Requests without a token are logged too, so a local
+  process could push older lines out of the live log. The terminal copy
+  is unaffected. It holds the same information the terminal shows at
+  `-verbose`: server, username, object names, errors. It never holds
+  passwords or tokens. Log text from vCenter or a scan file is rendered as
+  text like all inventory. Polling `/api/logs` and `/api/ping` is not
+  itself logged.
+- Windows builds have no console. Without one, BurrowScope quits when no
+  signed-in page has pinged for 5 minutes (two checks in a row, so waking
+  from sleep doesn't trigger it) and no scan or datastore listing is
+  running. A reissued private link is shown in a message box. Then it
+  can't be left running unseen after the last tab closes.
+
+### Credentials
+- The password is sent once, in the connect request body, and used for the
+  vSphere login. It stays in memory until that scan request ends, then it
+  is dropped. The long-lived client is built from a URL **without**
+  userinfo, so the password isn't kept with it.
+- Never logged; `url.Error` values are rewritten so URLs can't leak into
+  messages. A test asserts the password isn't in connection errors.
+- Not stored by the browser app; only server name and username go to
+  **Recent**.
+- License keys are masked (last group only) at collection time. The full key
+  never enters memory structures, exports or saved scans.
+
+### vCenter connection
+- TLS is verified against the system trust store by default. A failure
+  produces a clear message.
+- Verification can't be switched off. For a certificate this computer
+  doesn't trust, the user can pin that exact certificate by **SHA-256**
+  fingerprint (SHA-1 thumbprints are refused). BurrowScope uses its own TLS
+  dialer (`internal/vsphere/tls.go`) instead of govmomi's thumbprint
+  fallback:
+  - It verifies the certificate normally first.
+  - Only if that fails does it compare the leaf certificate with the pin.
+  - The check runs inside the TLS handshake (`VerifyConnection`), so the
+    password is never sent to an unpinned certificate.
+  - The fingerprint the user is shown comes from that same handshake.
+- A pinned certificate that no longer matches is reported as *changed*,
+  with an interception warning. Subject and issuer come from the server
+  and are rendered as text. Pins live in the browser's Recent list in
+  `localStorage`; they are not secret.
+- Pinning needs a direct connection. With `HTTPS_PROXY` set, Go does the
+  vCenter handshake through the proxy without BurrowScope's dialer. That
+  fails closed: an untrusted certificate is refused and can't be pinned.
+- Only read operations are used (property collector, license listing). Use
+  an account with the **Read-only** role.
+- The session is logged out on disconnect, on replacing a scan, and on
+  shutdown. Shutdown also cancels a scan still in progress, and that scan
+  logs out its own session.
+
+### Process and supply chain
+- Opening the browser never uses a shell. It runs `/usr/bin/open` (macOS),
+  `%SystemRoot%\System32\rundll32.exe url.dll,FileProtocolHandler`
+  (Windows; avoids `cmd /c start`, which interprets `&` and `^`), or
+  `xdg-open` / `wslview` (Linux/WSL, falling back to Windows' `rundll32.exe`
+  by its full path). Where the OS fixes a program's location it is run by
+  absolute path, so a lookalike earlier on `PATH` can't receive the
+  one-time code; `xdg-open` and `wslview` vary by distribution and are
+  still found on `PATH`. Only http(s) URLs to a loopback host are passed.
+- The Windows `.exe` is a GUI-subsystem program (`-H windowsgui`). It
+  calls `AttachConsole` and `MessageBoxW` from `kernel32` and `user32`.
+  Both are KnownDLLs, so they always load from System32 and can't be
+  hijacked by a DLL search-path attack.
+- On Linux and macOS a warning is logged when running as root. It is never
+  needed. There is no equivalent check for Administrator on Windows.
+- Dependencies: govmomi only (plus its uuid/yaml). Spreadsheet export was
+  written in-house instead of using a large library whose parser kept
+  getting advisories, which also dropped x/net, x/crypto and x/text.
+- `make check` runs gosec, govulncheck and golangci-lint with security
+  linters.
+- The demo site (`make demo-site`) holds only the built-in sample data,
+  never a real scan. Its server stand-in (`tools/mkdemo/demo.js`) builds
+  DOM with `createElement`/`textContent` only, and the banner link must be
+  `https`.
+- App icon: the Windows resource (`.syso`) is generated by `go-winres`,
+  which is pinned and used at build time only. Its output is committed and
+  reproducible with `make icons`. The manifest requests no elevation
+  (`asInvoker`). The macOS `.app` launcher only runs `open -a Terminal` on
+  the binary inside the bundle.
+
+## Known limits
+
+- Anyone who can read your terminal output, or your open browser tab's
+  storage, can use the running instance. That is equivalent to access to
+  your user account.
+- Saved scans aren't encrypted. Store them like any other infrastructure
+  documentation.
+- Browsers record the full address, fragment included, in their history
+  (and Chrome Sync can copy it). The **launch** link's code is dead after
+  first use or 2 minutes. The **terminal** link's `#token=` works until
+  BurrowScope quits, so if you open it by hand, it sits in your history
+  until then.
+- Another process running as **your own user** can always reach your
+  loopback server and read your browser profile. That is outside what a
+  local app can defend against.
+
+## Review history
+
+- 2026-10-30: an independent review of the first milestone found the token
+  in the browser launcher's arguments (fixed by the one-time code), the
+  token persisted in `localStorage` (now `sessionStorage`), a scan/disconnect
+  race, Windows port sharing, and unbounded import sizes. All are fixed and
+  covered by tests.
+- Later reviews (certificate pinning, Compare, background file listing,
+  the live log and quit, and two full audits) are logged with their results
+  in `TRACKING.md` under *Security review log*. The 2026-11-04 audit found
+  no critical or high issues and its fixes are described above.
+
+## Reporting
+
+Please report vulnerabilities privately to the maintainer rather than in a
+public issue.

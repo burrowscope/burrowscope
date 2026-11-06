@@ -1,0 +1,324 @@
+// SPDX-FileCopyrightText: 2026 Brandon Honeycutt
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+package export
+
+import (
+	"archive/zip"
+	"bytes"
+	"encoding/xml"
+	"fmt"
+	"io"
+	"math"
+	"strconv"
+	"strings"
+	"unicode/utf16"
+
+	"github.com/burrowscope/burrowscope/report"
+)
+
+// XLSX writes every view of the report to one workbook, a sheet per view.
+//
+// This is a deliberately small SpreadsheetML writer instead of a full
+// spreadsheet library: BurrowScope only writes workbooks, never reads them.
+// Every cell is either an inline string or a number formatted by this
+// package, so the file cannot contain a formula.
+//
+// Columns whose cells carry a unit (see report.Unit) are written as real
+// numbers in one unit per column, e.g. sizes in GiB, so they can be summed
+// and charted. Text in such a column ("Unlimited", "—") stays text.
+func XLSX(w io.Writer, r *report.Report) error {
+	zw := zip.NewWriter(w)
+	used := map[string]bool{}
+	names := make([]string, len(r.Views))
+	views := make([]report.View, len(r.Views))
+	for i, v := range r.Views {
+		names[i] = sheetName(v.Label, used)
+		views[i] = fitSheet(v)
+	}
+
+	parts := []struct {
+		name string
+		body func(io.Writer) error
+	}{
+		{"[Content_Types].xml", func(w io.Writer) error { return contentTypes(w, len(names)) }},
+		{"_rels/.rels", staticPart(rootRels)},
+		{"xl/workbook.xml", func(w io.Writer) error { return workbook(w, names, views) }},
+		{"xl/_rels/workbook.xml.rels", func(w io.Writer) error { return workbookRels(w, len(names)) }},
+		{"xl/styles.xml", staticPart(styles)},
+	}
+	for i, v := range views {
+		parts = append(parts, struct {
+			name string
+			body func(io.Writer) error
+		}{fmt.Sprintf("xl/worksheets/sheet%d.xml", i+1), func(w io.Writer) error { return worksheet(w, v) }})
+	}
+	for _, p := range parts {
+		f, err := zw.Create(p.name)
+		if err != nil {
+			return err
+		}
+		if err := p.body(f); err != nil {
+			return fmt.Errorf("%s: %w", p.name, err)
+		}
+	}
+	return zw.Close()
+}
+
+func staticPart(s string) func(io.Writer) error {
+	return func(w io.Writer) error {
+		_, err := io.WriteString(w, s)
+		return err
+	}
+}
+
+const xmlHeader = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` + "\n"
+
+const rootRels = xmlHeader + `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+	`<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>` +
+	`</Relationships>`
+
+// Cell styles, by index into cellXfs below.
+const (
+	styleText    = 0
+	styleHeader  = 1
+	styleInteger = 2 // #,##0
+	styleDecimal = 3 // #,##0.00
+	stylePercent = 4 // 0%
+	styleDate    = 5 // yyyy-mm-dd
+	styleRatio   = 6 // 0.0
+)
+
+const styles = xmlHeader + `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
+	`<numFmts count="2"><numFmt numFmtId="164" formatCode="yyyy\-mm\-dd"/><numFmt numFmtId="165" formatCode="0.0"/></numFmts>` +
+	`<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>` +
+	`<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>` +
+	`<fill><patternFill patternType="solid"><fgColor rgb="FFE8ECE9"/><bgColor indexed="64"/></patternFill></fill></fills>` +
+	`<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>` +
+	`<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>` +
+	`<cellXfs count="7"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>` +
+	`<xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/>` +
+	`<xf numFmtId="3" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>` +
+	`<xf numFmtId="4" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>` +
+	`<xf numFmtId="9" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>` +
+	`<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>` +
+	`<xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs>` +
+	`<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>` +
+	`</styleSheet>`
+
+func contentTypes(w io.Writer, sheets int) error {
+	var b strings.Builder
+	b.WriteString(xmlHeader + `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
+		`<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>` +
+		`<Default Extension="xml" ContentType="application/xml"/>` +
+		`<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>` +
+		`<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>`)
+	for i := 1; i <= sheets; i++ {
+		fmt.Fprintf(&b, `<Override PartName="/xl/worksheets/sheet%d.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`, i)
+	}
+	b.WriteString(`</Types>`)
+	_, err := io.WriteString(w, b.String())
+	return err
+}
+
+func workbook(w io.Writer, names []string, views []report.View) error {
+	var b strings.Builder
+	b.WriteString(xmlHeader + `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ` +
+		`xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>`)
+	for i, n := range names {
+		fmt.Fprintf(&b, `<sheet name="%s" sheetId="%d" r:id="rId%d"/>`, esc(n), i+1, i+1)
+	}
+	b.WriteString(`</sheets><definedNames>`)
+	for i, n := range names {
+		// Excel expects a hidden _FilterDatabase name for each sheet's auto-filter.
+		quoted := "'" + strings.ReplaceAll(n, "'", "''") + "'"
+		fmt.Fprintf(&b, `<definedName name="_xlnm._FilterDatabase" localSheetId="%d" hidden="1">%s!%s</definedName>`,
+			i, esc(quoted), absRange(views[i]))
+	}
+	b.WriteString(`</definedNames></workbook>`)
+	_, err := io.WriteString(w, b.String())
+	return err
+}
+
+func workbookRels(w io.Writer, sheets int) error {
+	var b strings.Builder
+	b.WriteString(xmlHeader + `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">`)
+	for i := 1; i <= sheets; i++ {
+		fmt.Fprintf(&b, `<Relationship Id="rId%d" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet%d.xml"/>`, i, i)
+	}
+	fmt.Fprintf(&b, `<Relationship Id="rId%d" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>`, sheets+1)
+	b.WriteString(`</Relationships>`)
+	_, err := io.WriteString(w, b.String())
+	return err
+}
+
+// numeric describes how one unit is written: converted value, style, and
+// the suffix added to the column header.
+type numeric struct {
+	convert func(float64) float64
+	style   int
+	suffix  string
+}
+
+const excelEpochDays = 25569 // days from 1899-12-30 (Excel day 0) to 1970-01-01
+
+var units = map[report.Unit]numeric{
+	report.UnitCount:   {func(v float64) float64 { return v }, styleInteger, ""},
+	report.UnitBytes:   {func(v float64) float64 { return v / (1 << 30) }, styleDecimal, " (GiB)"},
+	report.UnitMB:      {func(v float64) float64 { return v / (1 << 10) }, styleDecimal, " (GiB)"},
+	report.UnitMHz:     {func(v float64) float64 { return v }, styleInteger, " (MHz)"},
+	report.UnitMbps:    {func(v float64) float64 { return v }, styleInteger, " (Mb/s)"},
+	report.UnitPercent: {func(v float64) float64 { return v / 100 }, stylePercent, ""},
+	report.UnitRatio:   {func(v float64) float64 { return v }, styleRatio, ""},
+	report.UnitDays:    {func(v float64) float64 { return v }, styleInteger, " (days)"},
+	report.UnitDate:    {func(v float64) float64 { return v/86400 + excelEpochDays }, styleDate, ""},
+}
+
+// columnUnits picks each column's unit: the one unit its numeric cells
+// share, or UnitNone (all text) when there is none or they disagree.
+func columnUnits(v report.View) []report.Unit {
+	out := make([]report.Unit, len(v.Columns))
+	for i := range v.Columns {
+		var u report.Unit
+		for _, r := range v.Rows {
+			c := r.Cells[i]
+			if c.Num == nil || c.Unit == report.UnitNone {
+				continue
+			}
+			if u == report.UnitNone {
+				u = c.Unit
+			} else if u != c.Unit {
+				u = report.UnitNone
+				break
+			}
+		}
+		if _, ok := units[u]; ok {
+			out[i] = u
+		}
+	}
+	return out
+}
+
+func worksheet(w io.Writer, v report.View) error {
+	colUnits := columnUnits(v)
+	header := make([]string, len(v.Columns))
+	for i, c := range v.Columns {
+		header[i] = c + units[colUnits[i]].suffix
+	}
+
+	var b bytes.Buffer
+	b.WriteString(xmlHeader + `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">`)
+	b.WriteString(`<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>`)
+	if len(header) > 0 {
+		b.WriteString(`<cols>`)
+		for i, c := range header {
+			width := len(c)
+			for _, r := range v.Rows {
+				width = max(width, min(len([]rune(r.Cells[i].Text)), 60))
+			}
+			fmt.Fprintf(&b, `<col min="%d" max="%d" width="%d" customWidth="1"/>`, i+1, i+1, width+2)
+		}
+		b.WriteString(`</cols>`)
+	}
+	b.WriteString(`<sheetData>`)
+	b.WriteString(`<row r="1">`)
+	for i, h := range header {
+		writeText(&b, cellRef(i, 1), h, styleHeader)
+	}
+	b.WriteString(`</row>`)
+	for ri, r := range v.Rows {
+		n := ri + 2
+		fmt.Fprintf(&b, `<row r="%d">`, n)
+		for i, c := range r.Cells {
+			if spec, ok := units[colUnits[i]]; ok && c.Num != nil && c.Unit == colUnits[i] {
+				if val := spec.convert(*c.Num); !math.IsNaN(val) && !math.IsInf(val, 0) {
+					fmt.Fprintf(&b, `<c r="%s" s="%d"><v>%s</v></c>`, cellRef(i, n), spec.style, strconv.FormatFloat(val, 'f', -1, 64))
+					continue
+				}
+			}
+			writeText(&b, cellRef(i, n), c.Text, styleText)
+		}
+		b.WriteString(`</row>`)
+	}
+	b.WriteString(`</sheetData>`)
+	if len(header) > 0 {
+		fmt.Fprintf(&b, `<autoFilter ref="A1:%s%d"/>`, column(len(header)), len(v.Rows)+1)
+	}
+	b.WriteString(`</worksheet>`)
+	_, err := w.Write(b.Bytes())
+	return err
+}
+
+// Excel's limits. Past them it reports the file as corrupt.
+const maxCellChars = 32_767 // UTF-16 code units per cell
+
+var maxSheetRows = 1_048_576 // including the header row; a var for tests
+
+// fitSheet keeps a view within Excel's row limit: the rows that do not fit
+// are replaced by one row saying how many were left out.
+func fitSheet(v report.View) report.View {
+	if len(v.Rows)+1 <= maxSheetRows {
+		return v
+	}
+	keep := maxSheetRows - 2 // header and note
+	note := make([]report.Cell, max(len(v.Columns), 1))
+	note[0].Text = strconv.Itoa(len(v.Rows)-keep) + " more rows not shown: Excel allows " +
+		strconv.Itoa(maxSheetRows) + " rows per sheet. Export this view as CSV to get every row."
+	v.Rows = append(v.Rows[:keep:keep], report.Row{Cells: note})
+	return v
+}
+
+// clip shortens text that does not fit in one Excel cell, ending it with "…".
+func clip(s string) string {
+	units := 0
+	for _, r := range s {
+		units += utf16.RuneLen(r)
+	}
+	if units <= maxCellChars {
+		return s
+	}
+	units = 0
+	for i, r := range s {
+		if units += utf16.RuneLen(r); units > maxCellChars-1 {
+			return s[:i] + "…"
+		}
+	}
+	return s
+}
+
+func cellRef(col, row int) string { return column(col+1) + strconv.Itoa(row) }
+
+func writeText(b *bytes.Buffer, ref, text string, style int) {
+	fmt.Fprintf(b, `<c r="%s" t="inlineStr"`, ref)
+	if style != styleText {
+		fmt.Fprintf(b, ` s="%d"`, style)
+	}
+	b.WriteString(`><is><t xml:space="preserve">`)
+	b.WriteString(esc(clip(text)))
+	b.WriteString(`</t></is></c>`)
+}
+
+// esc escapes text for XML. Characters XML cannot carry at all (most
+// control characters) become U+FFFD instead of corrupting the file.
+func esc(s string) string {
+	var b strings.Builder
+	_ = xml.EscapeText(&b, []byte(s)) // writing to a strings.Builder cannot fail
+	return b.String()
+}
+
+const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+// column converts a 1-based index to a column name: 1 → A, 27 → AA.
+func column(n int) string {
+	var s []byte
+	for n > 0 {
+		n--
+		s = append([]byte{letters[n%26]}, s...)
+		n /= 26
+	}
+	return string(s)
+}
+
+func absRange(v report.View) string {
+	return "$A$1:$" + column(max(len(v.Columns), 1)) + "$" + strconv.Itoa(len(v.Rows)+1)
+}

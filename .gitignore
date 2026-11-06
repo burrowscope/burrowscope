@@ -1,0 +1,11 @@
+/dist/
+/bin/
+/test/e2e/node_modules/
+/test/e2e/artifacts/
+*.test
+*.out
+coverage.*
+# Saved scans contain inventory data; keep them out of the repo.
+burrowscope-*.json
+burrowscope-*.xlsx
+burrowscope-*.csv
