@@ -38,6 +38,10 @@ func (s *Server) handlePing(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) handleQuit(w http.ResponseWriter, _ *http.Request) {
+	if s.logins != nil {
+		writeError(w, http.StatusForbidden, "a network service can't be quit from the browser; stop the service on the server")
+		return
+	}
 	if s.onQuit == nil {
 		writeError(w, http.StatusNotImplemented, "quit is not available")
 		return

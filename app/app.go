@@ -123,6 +123,18 @@ func run(ctx context.Context, ed edition.Edition, args []string, stdout, stderr 
 		log.Warn("running as root is not needed and not recommended; run BurrowScope as a normal user")
 	}
 
+	// An edition's network mode replaces the loopback listener and the
+	// private link with HTTPS and a sign-in.
+	if n, ok := ed.Ext.(edition.Network); ok {
+		netCfg, err := n.NetworkMode(log)
+		if err != nil {
+			return err
+		}
+		if netCfg != nil {
+			return serveNetwork(ctx, ed, opts, netCfg, logs, log, stdout)
+		}
+	}
+
 	var ln net.Listener
 	if opts.container {
 		ln, err = listenContainer(ctx, opts.addr)
@@ -167,15 +179,7 @@ func run(ctx context.Context, ed edition.Edition, args []string, stdout, stderr 
 		app.LoadDemo()
 	}
 
-	httpSrv := &http.Server{
-		Handler:           app.Handler(),
-		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       5 * time.Minute,  // saved-scan uploads can be large
-		WriteTimeout:      20 * time.Minute, // a connect request waits for the whole scan
-		IdleTimeout:       2 * time.Minute,
-		MaxHeaderBytes:    64 << 10,
-		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
-	}
+	httpSrv := newHTTPServer(app, log)
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- httpSrv.Serve(ln) }()
 
@@ -202,6 +206,46 @@ func run(ctx context.Context, ed edition.Edition, args []string, stdout, stderr 
 		go app.WatchIdle(ctx, idleQuit, quit)
 	}
 
+	return waitAndShutdown(ctx, app, httpSrv, serveErr, stdout)
+}
+
+// Run runs BurrowScope as the given edition with args until ctx ends, as
+// Main does but without its console handling: for a service manager
+// (e.g. a Windows service), which stops it by cancelling ctx.
+func Run(ctx context.Context, ed edition.Edition, args []string, stdout, stderr io.Writer) error {
+	return run(ctx, ed, args, stdout, stderr, true)
+}
+
+// serveNetwork runs network mode: the edition's HTTPS listener, sign-in
+// with a username and password, no private link, no browser, no Quit.
+func serveNetwork(ctx context.Context, ed edition.Edition, opts options, n *edition.NetworkConfig, logs *logbuf.Buffer, log *slog.Logger, stdout io.Writer) error {
+	app := server.New(server.Config{Static: web.Static(), Log: log, Logs: logs, Edition: ed, Network: n})
+	if opts.demo {
+		app.LoadDemo()
+	}
+	httpSrv := newHTTPServer(app, log)
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- httpSrv.Serve(n.Listener) }()
+	fmt.Fprintf(stdout, "BurrowScope %s %s is serving at %s\nSign in with an account of this server.\n", ed.Name, version.Version, n.URL)
+	log.Info("network mode", "url", n.URL, "listen", n.Listener.Addr().String())
+	return waitAndShutdown(ctx, app, httpSrv, serveErr, stdout)
+}
+
+func newHTTPServer(app *server.Server, log *slog.Logger) *http.Server {
+	return &http.Server{
+		Handler:           app.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       5 * time.Minute,  // saved-scan uploads can be large
+		WriteTimeout:      20 * time.Minute, // a connect request waits for the whole scan
+		IdleTimeout:       2 * time.Minute,
+		MaxHeaderBytes:    64 << 10,
+		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
+	}
+}
+
+// waitAndShutdown waits for ctx to end (or the server to fail), then
+// shuts down: scans and sessions first, then the listener.
+func waitAndShutdown(ctx context.Context, app *server.Server, httpSrv *http.Server, serveErr chan error, stdout io.Writer) error {
 	select {
 	case err := <-serveErr:
 		return err

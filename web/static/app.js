@@ -5,7 +5,7 @@
 // embeds these files as-is. See dom.js for the XSS rules every render follows.
 
 import { h, s as svg, icon, mount } from './dom.js';
-import { api, call, initToken, download, AuthError } from './api.js';
+import { api, call, initToken, download, AuthError, authInfo, login, logout } from './api.js';
 import { registered } from './plugins.js';
 
 const root = document.getElementById('app');
@@ -70,6 +70,8 @@ let shell = null; // persistent app elements while a scan is loaded
 let pendingTimer = null; // polls /api/state while views are collected in the background
 let polling = false;
 let signedIn = false;
+let mode = 'link'; // "login" when this is a network service (see api.authInfo)
+let editionName = ''; // known before signing in, for the tab title
 let heartbeat = null;
 // Live log, kept across visits to the view. min: lowest level shown.
 const logs = { entries: [], last: 0, min: 'DEBUG', paused: false, timer: null, busy: false };
@@ -78,7 +80,11 @@ const logs = { entries: [], last: 0, min: 'DEBUG', paused: false, timer: null, b
 
 async function start() {
   try {
-    if (!(await initToken())) return renderLocked();
+    const auth = await authInfo();
+    mode = auth.mode;
+    editionName = auth.edition;
+    document.title = productName();
+    if (!(await initToken())) return mode === 'login' ? renderLogin() : renderLocked();
     signedIn = true;
     startHeartbeat();
     state.info = await api.state();
@@ -214,7 +220,7 @@ function stopWatching() {
 }
 
 function handleError(err) {
-  if (err instanceof AuthError) return renderLocked(err.message);
+  if (err instanceof AuthError) return mode === 'login' ? renderLogin('Your session has ended. Sign in again.') : renderLocked(err.message);
   toast(err.message || String(err));
 }
 
@@ -361,16 +367,22 @@ function pill(text, tone) {
 
 // productName is "BurrowScope", plus the edition's name unless it's Free.
 function productName() {
-  const edition = state.info?.edition?.name;
+  const edition = state.info?.edition?.name || editionName;
   return edition && edition !== 'Free' ? 'BurrowScope ' + edition : 'BurrowScope';
 }
 
 function footer() {
+  const info = state.info;
+  const others = (info?.users || []).filter((u) => u !== info?.user);
   return h('footer', { class: 'footer' },
-    h('span', {}, [productName(), state.info?.version].filter(Boolean).join(' ')),
-    h('span', { class: 'mono' }, 'Served locally at ' + location.origin),
+    h('span', {}, [productName(), info?.version].filter(Boolean).join(' ')),
+    signedIn && info?.network
+      ? h('span', { class: 'small', title: others.length ? 'Everyone signed in shares the open scan' : '' },
+        'Signed in as ', h('strong', {}, info.user), others.length ? ' · also signed in: ' + others.join(', ') : '')
+      : h('span', { class: 'mono' }, (mode === 'login' ? 'Served at ' : 'Served locally at ') + location.origin),
     h('div', { class: 'footer-actions' },
-      signedIn ? h('button', { type: 'button', class: 'quit-btn', onclick: onQuit }, icon('power', 15), 'Quit') : null,
+      signedIn && info?.network ? h('button', { type: 'button', class: 'quit-btn', onclick: onSignOut }, icon('exit', 15), 'Sign out') : null,
+      signedIn && !info?.network ? h('button', { type: 'button', class: 'quit-btn', onclick: onQuit }, icon('power', 15), 'Quit') : null,
       themeSwitch()));
 }
 
@@ -436,6 +448,55 @@ function themeSwitch() {
 }
 
 // ---------- locked & connect screens ----------
+
+// renderLogin is the sign-in screen of a network service.
+function renderLogin(message) {
+  shell = null;
+  signedIn = false;
+  clearInterval(heartbeat);
+  heartbeat = null;
+  stopWatching();
+  stopLogs();
+  const user = h('input', { id: 'l-user', type: 'text', required: true, autocomplete: 'username', spellcheck: 'false', maxlength: '256' });
+  const pass = h('input', { id: 'l-pass', type: 'password', required: true, autocomplete: 'current-password', maxlength: '1024' });
+  const error = h('p', { class: 'notice', role: 'alert', hidden: !message }, message || '');
+  const submit = h('button', { type: 'submit', class: 'btn btn-primary btn-lg' }, 'Sign in');
+  const onSubmit = async (e) => {
+    e.preventDefault();
+    submit.disabled = true;
+    try {
+      await login(user.value.trim(), pass.value);
+      pass.value = '';
+      await start();
+    } catch (err) {
+      pass.value = '';
+      error.hidden = false;
+      error.textContent = err.message || String(err);
+      submit.disabled = false;
+      pass.focus();
+    }
+  };
+  mount(root,
+    h('div', { class: 'center-screen' },
+      h('section', { class: 'card narrow stack-16' },
+        brand(),
+        h('h1', {}, 'Sign in'),
+        h('p', { class: 'muted' }, 'This BurrowScope runs on a server. Sign in with your account on it.'),
+        error,
+        h('form', { class: 'stack-16', onsubmit: onSubmit },
+          h('label', { class: 'field', for: 'l-user' }, 'Username', user),
+          h('label', { class: 'field', for: 'l-pass' }, 'Password', pass),
+          submit))),
+    footer());
+  user.focus();
+}
+
+async function onSignOut() {
+  try {
+    await logout();
+  } catch { /* signed out here either way */ }
+  renderLogin('You have signed out.');
+}
 
 function renderLocked(reason) {
   shell = null;
@@ -640,7 +701,8 @@ function renderApp() {
         scans.length ? { header: 'Scans' } : null,
         ...scans,
         { sep: true },
-        { label: info.live ? 'Disconnect' : 'Close scan', sub: 'Back to the connect screen. Quit is in the footer.', icon: 'exit', run: onDisconnect },
+        { label: info.live ? 'Disconnect' : 'Close scan', icon: 'exit', run: onDisconnect,
+          sub: info.network ? 'Back to the connect screen, for everyone signed in' : 'Back to the connect screen. Quit is in the footer.' },
       ];
     },
   });

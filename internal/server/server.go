@@ -69,6 +69,9 @@ type Config struct {
 	// Edition is the running edition; its extension, if any, adds routes,
 	// views and browser modules.
 	Edition edition.Edition
+	// Network, when set, is network mode: HTTPS, sign-in with a username
+	// and password, and these hosts. Port is not used then.
+	Network *edition.NetworkConfig
 }
 
 // Server holds the current scan. At most one scan is loaded at a time.
@@ -101,6 +104,7 @@ type Server struct {
 	logs     *logbuf.Buffer
 	onQuit   func()
 	edition  edition.Edition
+	logins   *logins      // network mode's sessions; nil in local mode
 	lastSeen atomic.Int64 // UnixNano of the last signed-in request
 
 	// life ends at Shutdown, cancelling any scan still running so its
@@ -124,6 +128,14 @@ func New(cfg Config) *Server {
 	s.life, s.endLife = context.WithCancel(context.Background())
 	s.logs, s.onQuit, s.edition = cfg.Logs, cfg.OnQuit, cfg.Edition
 	s.lastSeen.Store(now().UnixNano())
+	if cfg.Network != nil {
+		s.logins = newLogins(cfg.Network)
+		for _, hp := range cfg.Network.Hosts {
+			s.hosts[hp] = true
+			s.origins["https://"+hp] = true
+		}
+		return s
+	}
 	for _, h := range []string{"127.0.0.1", "localhost", "[::1]"} {
 		hp := h + ":" + strconv.Itoa(cfg.Port)
 		s.hosts[hp] = true
@@ -144,6 +156,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("GET /api/logs", s.handleLogs)
 	api.HandleFunc("POST /api/ping", s.handlePing)
 	api.HandleFunc("POST /api/quit", s.handleQuit)
+	api.HandleFunc("POST /api/logout", s.handleLogout)
 	api.HandleFunc("GET /api/overview", s.handleOverview)
 	api.HandleFunc("GET /api/views", s.handleViews)
 	api.HandleFunc("GET /api/views/{id}", s.handleView)
@@ -157,7 +170,12 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) { writeError(w, http.StatusNotFound, "no such endpoint") })
 
 	root := http.NewServeMux()
-	root.Handle("POST /api/session", s.originGuard(http.HandlerFunc(s.handleSession)))
+	root.Handle("GET /api/auth", s.originGuard(http.HandlerFunc(s.handleAuthInfo)))
+	if s.logins != nil {
+		root.Handle("POST /api/login", s.originGuard(http.HandlerFunc(s.handleLogin)))
+	} else {
+		root.Handle("POST /api/session", s.originGuard(http.HandlerFunc(s.handleSession)))
+	}
 	root.Handle("/api/", s.originGuard(s.tokenGuard(api)))
 	// The app's static files hold no data, so they need no token; every
 	// piece of inventory comes from the guarded API.
@@ -166,7 +184,7 @@ func (s *Server) Handler() http.Handler {
 		root.Handle("/ext/", getOnly(http.StripPrefix("/ext/", http.FileServerFS(ext.Assets()))))
 	}
 
-	return securityHeaders(s.hostCheck(accessLog(s.log, root)))
+	return securityHeaders(s.hostCheck(accessLog(s.log, root)), s.logins != nil && !s.logins.cfg.SelfSigned)
 }
 
 // LoadDemo replaces the current scan with demo data.
@@ -326,8 +344,12 @@ func (s *Server) current() (*inventory.Inventory, *vsphere.Session) {
 // ---- handlers ----
 
 type stateResponse struct {
-	Version   string            `json:"version"`
-	Edition   editionInfo       `json:"edition"`
+	Version string      `json:"version"`
+	Edition editionInfo `json:"edition"`
+	// Network mode: who this is, and who is signed in now.
+	Network   bool              `json:"network,omitempty"`
+	User      string            `json:"user,omitempty"`
+	Users     []string          `json:"users,omitempty"`
 	Loaded    bool              `json:"loaded"`
 	Busy      bool              `json:"busy"`
 	Live      bool              `json:"live"`
@@ -345,11 +367,14 @@ type editionInfo struct {
 	Scripts []string `json:"scripts,omitempty"`
 }
 
-func (s *Server) handleState(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 	s.mu.RLock()
 	view, rep, sess := s.shown, s.rep, s.session
 	s.mu.RUnlock()
 	resp := stateResponse{Version: version.Version, Edition: editionInfo{Name: s.edition.Name}, Busy: s.busy.Load(), Live: sess != nil}
+	if s.logins != nil {
+		resp.Network, resp.User, resp.Users = true, signedIn(r), s.logins.users(s.now())
+	}
 	if view != nil {
 		resp.Loaded, resp.Source, resp.ViewCount = true, &view.Source, len(rep.Views)
 	}

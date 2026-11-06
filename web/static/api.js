@@ -49,6 +49,39 @@ export async function initToken() {
   return token != null && TOKEN_RE.test(token);
 }
 
+/**
+ * How this server is opened: mode "link" (the private link printed in the
+ * terminal) or "login" (a network service: username and password), and
+ * the edition's name, before signing in.
+ */
+export async function authInfo() {
+  const res = await fetch('/api/auth', { credentials: 'omit', cache: 'no-store' });
+  const body = await res.json().catch(() => ({}));
+  return { mode: body.mode === 'login' ? 'login' : 'link', edition: typeof body.edition === 'string' ? body.edition : '' };
+}
+
+/** Sign in to a network service; keeps the session token like the link's. */
+export async function login(username, password) {
+  const res = await fetch('/api/login', {
+    method: 'POST', credentials: 'omit', cache: 'no-store',
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password }),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok || typeof body.token !== 'string' || !TOKEN_RE.test(body.token)) {
+    throw new Error(body.error || 'Sign-in failed.');
+  }
+  store(body.token);
+}
+
+/** Sign out: end the session on the server and forget the token. */
+export async function logout() {
+  try {
+    await request('POST', '/api/logout', undefined, true);
+  } finally {
+    forgetToken();
+  }
+}
+
 function forgetToken() {
   token = null;
   try { sessionStorage.removeItem(TOKEN_KEY); } catch { /* ignore */ }

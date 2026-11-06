@@ -19,6 +19,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
 	"time"
 
@@ -143,6 +144,40 @@ func UntrustedCertificate(err error) (Certificate, bool) {
 		return c.Certificate(), true
 	}
 	return Certificate{}, false
+}
+
+// Network is an Extension that can run BurrowScope as a network service:
+// an HTTPS listener and a login instead of the loopback listener and the
+// private link. The program asks after parsing its flags.
+type Network interface {
+	// NetworkMode returns the settings when the command line asked for
+	// network mode, or nil for the usual local mode.
+	NetworkMode(log *slog.Logger) (*NetworkConfig, error)
+}
+
+// NetworkConfig is how a network service is reached and who may sign in.
+type NetworkConfig struct {
+	// Listener accepts the HTTPS connections (TLS already set up).
+	Listener net.Listener
+	// URL is the address people open, e.g. "https://bs.example.com:8443/".
+	URL string
+	// Hosts are the Host header values the server answers, e.g.
+	// "bs.example.com:8443" (with the port unless it is 443).
+	Hosts []string
+	// Authenticate checks a username and password; nil means signed in.
+	// It should take about as long for an unknown user as a known one.
+	Authenticate func(ctx context.Context, username, password string) error
+	// Stamp identifies the current state of username's account (e.g. a
+	// digest of its password hash), ok false when there is no such account.
+	// A session ends at its next request once its account's stamp changes
+	// or the account is gone, so a password change or removal signs it out.
+	Stamp func(username string) (stamp string, ok bool)
+	// SelfSigned says the certificate is self-signed: no HSTS then, so a
+	// renewed certificate can still be accepted in the browser.
+	SelfSigned bool
+	// SessionTTL ends a session this long after sign-in; IdleTTL after this
+	// long without a request. Zero means the defaults (12 h, 1 h).
+	SessionTTL, IdleTTL time.Duration
 }
 
 // Credentials sign in to a vCenter or ESXi host.

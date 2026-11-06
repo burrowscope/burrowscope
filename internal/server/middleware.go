@@ -4,6 +4,7 @@
 package server
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -15,9 +16,14 @@ import (
 const contentSecurityPolicy = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
 	"connect-src 'self'; font-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
-func securityHeaders(next http.Handler) http.Handler {
+// securityHeaders sets the headers every response gets; hsts (network
+// mode with a trusted certificate) adds Strict-Transport-Security.
+func securityHeaders(next http.Handler, hsts bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
+		if hsts {
+			h.Set("Strict-Transport-Security", "max-age=31536000")
+		}
 		h.Set("Content-Security-Policy", contentSecurityPolicy)
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Frame-Options", "DENY")
@@ -73,6 +79,19 @@ func (s *Server) originGuard(next http.Handler) http.Handler {
 // tokenGuard requires the per-run bearer token.
 func (s *Server) tokenGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.logins != nil {
+			token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+			user, ok := s.logins.user(token, s.now())
+			if !ok {
+				// Don't wait for the rest of an unauthenticated body.
+				w.Header().Set("Connection", "close")
+				writeError(w, http.StatusUnauthorized, "not signed in, or your session has ended: sign in again")
+				return
+			}
+			s.lastSeen.Store(s.now().UnixNano())
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userKey{}, user)))
+			return
+		}
 		if !s.validToken(r) {
 			writeError(w, http.StatusUnauthorized, "not signed in: open BurrowScope with the link printed in its terminal window")
 			return
