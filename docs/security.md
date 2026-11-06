@@ -145,6 +145,10 @@ what it defends against and how.
   `Host.DecodeScan`: the same size, `SchemaVersion` and object-count caps
   as an import (`inventory.Check`). A scan it loads from elsewhere (Pro's
   history on disk) goes through `Host.Load`, which applies the same check.
+- `Host.Connect` gives an extension the connect form's checks: server
+  address validation, certificate verification with SHA-256 pinning, no way
+  to turn TLS checks off. Its sessions are read-only like the loaded scan's.
+  An extension that keeps sessions (`edition.Closer`) logs out at shutdown.
 - Its browser modules are served from `/ext/` (GET only, no data, like the
   app's own files) under the same CSP. The page only imports `/ext/…js`
   paths that `/api/state` lists. The modules build DOM with `h()`.

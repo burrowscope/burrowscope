@@ -129,7 +129,22 @@ that reason; everything else stays in `internal/`. An `edition.Extension`:
 The server calls the extension through `edition.Host`: the loaded scan,
 `Load` (open a scan the extension has, e.g. from a history), `Rebuild`, the
 busy check, and `DecodeScan` (the import checks). An extension that also
-implements `edition.Flagger` adds command-line flags. In the page, plug-ins
+implements `edition.Flagger` adds command-line flags.
+
+Three more optional interfaces let an extension hold scans of its own (Pro's
+several vCenters):
+- `edition.Combiner`: the server reports on what `Combine` makes of the
+  loaded scan. Exports, Save scan and the source shown use that too.
+- `edition.Rescanner`: Refresh calls `Rescan` after rescanning the loaded
+  scan, before the report is rebuilt, while the server is busy.
+- `edition.Closer`: `Close` runs at shutdown (e.g. to log out).
+
+`Host.Connect` signs in with the connect form's checks and returns an
+`edition.Session` (`Scan`, `Logout`); `Host.WriteConnectError` answers like
+the connect form (400 for bad input, certificate details for pinning);
+`Host.TryBusy` holds the busy flag a scan holds. A combined scan lists its
+vCenters in `Inventory.Sources`, and each top-level object names its own in
+`Origin`. In the page, plug-ins
 can also add a `connect` node (the connect screen); the app host gives them
 `h`, `svg` (chart SVG), `call`, `download` and the app's dialogs.
 
