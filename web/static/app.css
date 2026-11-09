@@ -299,6 +299,7 @@ button.hbar:hover { background: var(--hover); }
 .tab-badge { padding: 2px 8px; border-radius: 4px; background: var(--muted-bg); font-size: 12px; color: var(--muted-ink); }
 .desc { max-width: 720px; }
 .notice { display: flex; align-items: flex-start; gap: 6px; padding: 12px 14px; border-radius: var(--radius); background: var(--warn-bg); color: var(--warn-ink); }
+.notice[hidden] { display: none; }
 .notice svg { flex: none; margin-top: 1px; }
 .view-body { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
 .table-panel { flex: 999 1 480px; }
