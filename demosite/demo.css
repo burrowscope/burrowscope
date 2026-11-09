@@ -13,6 +13,10 @@
 .demo-text { overflow: hidden; text-overflow: ellipsis; }
 .demo-text strong { color: var(--side-strong); }
 .demo-muted { color: var(--side-muted); }
+.demo-switch { flex: none; display: inline-flex; border: 1px solid var(--side-hover); border-radius: 999px; overflow: hidden; }
+.demo-ed { padding: 2px 10px; color: var(--side-muted); text-decoration: none; font-weight: 600; }
+.demo-ed:hover { color: var(--side-strong); }
+.demo-ed.on { background: var(--side-tab-active); color: var(--side); }
 .demo-link { flex: none; color: var(--side-tab-active); font-weight: 600; text-decoration: none; }
 .demo-link:hover { text-decoration: underline; }
 @media (max-width: 600px) { .demo-muted { display: none; } }

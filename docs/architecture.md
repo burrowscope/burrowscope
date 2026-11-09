@@ -34,7 +34,7 @@ same, and the report logic is tested without a vCenter.
 | `internal/version` | Build metadata set by `-ldflags` |
 | `web` | Embeds `web/static` (HTML, CSS, vanilla JS modules; no build step) |
 | `tools/mkicons` | Build-time only: draws the app icon into `assets/icon` (PNG, ICO, ICNS) |
-| `tools/mkdemo` | Build-time only: the static demo site (see *Demo site*) |
+| `demosite`, `tools/mkdemo` | Build-time only: the static demo site, for any edition (see *Demo site*) |
 | `packaging` | macOS `.app` Info.plist and launcher, Linux `.desktop` file and install notes |
 
 ## Collection
@@ -202,20 +202,30 @@ The app always lands on Overview after loading a scan.
 
 `make demo-site` builds `dist/demo-site`: a static copy of the app that
 needs no BurrowScope server, so it can be hosted anywhere (e.g. GitHub
-Pages) to show would-be users what the app looks like. `tools/mkdemo`:
+Pages) to show would-be users what the app looks like. The `demosite`
+package does the work (`tools/mkdemo` is its command line):
 - starts the real server in-process with demo data loaded, and records
   every read-only API response: state, overview, every view, every row's
   detail, the live log, and every export file (`downloads/`);
 - copies the embedded app and adds `demo.js` and `demo.css` to
-  `index.html`.
+  `index.html` (with `noindex`).
+
+It works for any edition: `demosite.Options` takes the edition, its own
+endpoints to record (`Gets`, `Downloads`), and a `Prepare` step that can
+call the server first (e.g. open a comparison). An edition's browser
+modules are copied under `ext/`; the app imports them relative to the
+page, so a demo also works from a folder such as `/demo/pro/`. Pro builds
+its own demo with it, in its own repository.
 
 `demo.js` is a classic script, so it runs before the app's module. It
 replaces `fetch` for `/api/*` and answers from `demo-data.json`. Anything
-that would scan, import or close the scan is refused with a
-message, which the app shows as a notice. It also puts a "Demo" banner
-with a "Get BurrowScope" link (`DEMO_LINK`) at the bottom of the page. The
-site uses relative paths, so it works from a subpath. It is generated, not
-committed: rebuild it after UI or report changes.
+that would scan or import is refused with a message, which the app shows
+as a notice; Quit and Close go back to the site's home page. It also puts a
+"Demo" banner with a "Get BurrowScope" link (`DEMO_LINK`) at the bottom of
+the page, and, when built with `-pro-demo`, a "Free | Pro" switch to the
+other edition's demo. The site uses relative paths, so it works from a
+subpath. It is generated, not committed: rebuild it after UI or report
+changes.
 
 It must be served over HTTP: from `file://`, browsers block the app's
 module script and `fetch`. Opened that way, `demo.js` says so instead of

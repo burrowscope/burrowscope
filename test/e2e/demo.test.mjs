@@ -75,15 +75,42 @@ test('the live log shows the recorded lines', async () => {
   await page.waitForSelector('.log-row');
 });
 
-test('actions that need a server are refused with an in-app notice', async () => {
+async function leavesForHome(button, word) {
+  const home = await page.getAttribute('.demo-link', 'href');
+  await page.route(home + '**', (r) => r.fulfill({ contentType: 'text/html', body: '<title>home</title>' }));
+  await button();
+  await page.click('dialog.confirm[open] .confirm-ok'); // the app's own confirm dialog first
+  await page.waitForSelector('.overlay:has-text("Taking you back to the home page")');
+  assert.match(await page.textContent('.overlay'), new RegExp('nothing to ' + word));
+  await page.waitForURL(home, { timeout: 10000 });
+}
+
+test('Close confirms, says it is going home, then goes to the home page', async () => {
   await page.goto(base);
   await page.waitForSelector('text=Needs attention');
-  await page.click('.topbar .more-btn');
-  await page.click('.menu .mi:has-text("Close scan")');
-  await page.click('dialog.confirm[open] .confirm-ok');
-  await page.waitForSelector('.toast');
-  assert.match(await page.textContent('.toast'), /demo/i);
-  await page.waitForSelector('text=Needs attention'); // still showing the scan
+  await leavesForHome(async () => {
+    await page.click('.topbar .more-btn'); // Close scan is in the "⋯" menu
+    await page.click('.menu:not([hidden]) .mi:has-text("Close scan")');
+  }, 'close');
+});
+
+test('Quit confirms, says it is going home, then goes to the home page', async () => {
+  await page.goto(base);
+  await page.waitForSelector('text=Needs attention');
+  await leavesForHome(() => page.click('.quit-btn'), 'quit');
+});
+
+test('Compare is shown as a Pro feature that explains itself, with no file picker', async () => {
+  await page.goto(base);
+  await page.waitForSelector('text=Needs attention');
+  let picker = false;
+  page.once('filechooser', () => { picker = true; });
+  await page.click('.topbar button:has-text("Compare")');
+  await page.waitForSelector('dialog[open] #pro-title');
+  assert.match(await page.textContent('dialog[open]'), /part of BurrowScope Pro/);
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(300);
+  assert.equal(picker, false, 'no file picker opened');
 });
 
 test('opened from disk, it says to use a web server instead of a blank page', async () => {

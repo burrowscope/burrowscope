@@ -38,11 +38,14 @@ demo: build ## Build and run with demo data loaded
 # The demo site is generated, not committed: rerun this after UI or report
 # changes. Set DEMO_LINK for the banner's "Get BurrowScope" link.
 DEMO_LINK ?= https://github.com/burrowscope/burrowscope
+# Where the Pro demo is, relative to this one (e.g. pro/): adds a Free | Pro
+# switch to the banner. Empty: no switch.
+PRO_DEMO ?=
 demo-site: ## Build the static demo site (sample data, no backend) into ./dist/demo-site
-	TZ=UTC go run -trimpath -ldflags '$(LDFLAGS)' ./tools/mkdemo -out $(DIST)/demo-site -link '$(DEMO_LINK)'
+	TZ=UTC go run -trimpath -ldflags '$(LDFLAGS)' ./tools/mkdemo -out $(DIST)/demo-site -link '$(DEMO_LINK)' -pro-demo '$(PRO_DEMO)'
 
 demo-serve: ## Build the demo site and serve it at http://127.0.0.1:7650/ (it won't run from file://)
-	TZ=UTC go run -trimpath -ldflags '$(LDFLAGS)' ./tools/mkdemo -out $(DIST)/demo-site -link '$(DEMO_LINK)' -serve 127.0.0.1:7650
+	TZ=UTC go run -trimpath -ldflags '$(LDFLAGS)' ./tools/mkdemo -out $(DIST)/demo-site -link '$(DEMO_LINK)' -pro-demo '$(PRO_DEMO)' -serve 127.0.0.1:7650
 
 test: ## Run tests with the race detector
 	CGO_ENABLED=1 go test -race -count=1 ./...

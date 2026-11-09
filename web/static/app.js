@@ -106,7 +106,9 @@ async function loadEdition(edition) {
   for (const src of edition?.scripts || []) {
     if (typeof src !== 'string' || !/^\/ext\/[\w./-]+\.js$/.test(src) || src.includes('..')) continue;
     try {
-      await import(src);
+      // Resolved against this page, not the host's root, so the app also
+      // works served from a folder (the demo site at /demo/pro/).
+      await import(new URL('.' + src, document.baseURI).href);
     } catch (err) {
       toast('Could not load part of BurrowScope ' + (edition.name || '') + ': ' + (err.message || err));
     }

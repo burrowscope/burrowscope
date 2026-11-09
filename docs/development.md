@@ -21,7 +21,7 @@ with an older Go cannot load Go 1.27 code.
 | `make run` / `make demo` | Build and start (with demo data) |
 | `make test` | Tests with the race detector |
 | `make e2e` | Browser end-to-end tests against the real binary and the demo site (`make e2e-setup` once first) |
-| `make demo-site` | The static demo site (sample data, no backend) into `dist/demo-site`; `DEMO_LINK=…` sets the banner's link |
+| `make demo-site` | The static demo site (sample data, no backend) into `dist/demo-site`; `DEMO_LINK=…` sets the banner's link, `PRO_DEMO=pro/` adds the Free \| Pro switch |
 | `make demo-serve` | Build the demo site and serve it at `http://127.0.0.1:7650/`. Browsers won't run it from `file://` |
 | `make check` | `fmt-check vet js-check lint sec vuln test` — run before every commit |
 | `make linux` | `dist/burrowscope-linux-amd64`, `-linux-arm64`, plus `burrowscope-linux-<arch>.tar.gz` (binary, `.desktop` launcher, icons, `INSTALL.txt`) |

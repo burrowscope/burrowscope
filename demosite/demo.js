@@ -6,10 +6,10 @@
 // The demo is the real web app with no backend. This classic script runs
 // before the app's module and replaces window.fetch for /api/* requests,
 // answering from demo-data.json: responses recorded from the real server
-// with demo data loaded (see tools/mkdemo). Reading works everywhere,
+// with demo data loaded (see the demosite package). Reading works everywhere,
 // including row details, the live log and every export download. Anything
-// that would scan, import or close the scan is refused with a
-// message, which the app shows as its usual notice.
+// that would scan or import is refused with a message, which the app shows
+// as its usual notice. Quit and Close go back to the site's home page.
 //
 // Like the app, it builds DOM only with createElement/textContent.
 (function () {
@@ -23,7 +23,40 @@
   let data = null;
   const load = () => (data ??= realFetch('demo-data.json').then((r) => r.json()));
   const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
-  const REFUSED = 'This is the BurrowScope demo with sample data, so it cannot scan, import or close. Download BurrowScope to use it on your own vCenter.';
+  const REFUSED = 'This is the BurrowScope demo with sample data, so it cannot scan or import. Download BurrowScope to use it on your own vCenter.';
+  const HOME_DELAY_MS = 2500;
+
+  const el = (tag, cls, text) => {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text) n.textContent = text;
+    return n;
+  };
+
+  // Quit and Close have nothing to stop in the demo. After the app's own
+  // confirm dialog, say so (in the app's busy overlay) and go back to the
+  // site's home page. The request never settles, so the app doesn't go on
+  // to its "stopped" or connect screen in the meantime.
+  function leave(what, d) {
+    const card = el('div', 'overlay-card');
+    card.append(el('span', 'spinner'), el('span', '', 'This is the demo, so there is nothing to ' + what + '. Taking you back to the home page…'));
+    const overlay = el('div', 'overlay');
+    overlay.setAttribute('role', 'status');
+    overlay.append(card);
+    document.body.append(overlay);
+    setTimeout(() => location.assign(d.link), HOME_DELAY_MS);
+    return new Promise(() => {});
+  }
+
+  // A notice in the app's toast style, for actions that need your own data.
+  function notice(message) {
+    document.querySelector('.toast')?.remove();
+    const t = el('div', 'toast');
+    t.setAttribute('role', 'alert');
+    t.append(el('span', '', message));
+    document.body.append(t);
+    setTimeout(() => t.remove(), 8000);
+  }
 
   // The app calls the API at the site root (fetch('/api/…')), whatever
   // path the demo itself is served from; nothing else is intercepted.
@@ -35,7 +68,10 @@
     const d = await load();
 
     if (method.toUpperCase() !== 'GET') {
-      return path === '/api/ping' ? new Response(null, { status: 204 }) : json({ error: REFUSED }, 403);
+      if (path === '/api/ping') return new Response(null, { status: 204 });
+      if (path === '/api/quit') return leave('quit', d);
+      if (path === '/api/disconnect') return leave('close', d);
+      return json({ error: REFUSED }, 403);
     }
     if (path === '/api/logs') {
       const after = Number(url.searchParams.get('after')) || 0;
@@ -51,21 +87,29 @@
   };
 
   function banner(d) {
-    const el = (tag, cls, text) => {
-      const n = document.createElement(tag);
-      if (cls) n.className = cls;
-      if (text) n.textContent = text;
-      return n;
-    };
     const bar = el('div', 'demo-banner');
     bar.setAttribute('role', 'note');
     bar.setAttribute('aria-label', 'Demo');
     const text = el('span', 'demo-text');
     text.append(el('strong', '', 'Demo'), el('span', 'demo-muted', ' · sample data from ' + d.captured + ', nothing here is real'));
     const link = el('a', 'demo-link', 'Get BurrowScope →');
-    link.href = d.link; // https only: checked by mkdemo
+    link.href = d.link; // https only: checked by demosite
     link.rel = 'noopener noreferrer';
-    bar.append(el('span', 'demo-dot'), text, link);
+    bar.append(el('span', 'demo-dot'), text);
+    // "Free | Pro": the same sample data in each edition's demo.
+    if (d.switch) {
+      const sw = el('span', 'demo-switch');
+      sw.setAttribute('role', 'group');
+      sw.setAttribute('aria-label', 'Edition');
+      for (const [key, label] of [['free', 'Free'], ['pro', 'Pro']]) {
+        const a = el('a', 'demo-ed' + (d.switch.current === key ? ' on' : ''), label);
+        a.href = d.switch[key]; // relative or https only: checked by demosite
+        if (d.switch.current === key) a.setAttribute('aria-current', 'page');
+        sw.append(a);
+      }
+      bar.append(sw);
+    }
+    bar.append(link);
     document.body.append(bar);
   }
 
