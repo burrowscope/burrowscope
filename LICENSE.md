@@ -6,7 +6,7 @@ FSL-1.1-ALv2
 
 ## Notice
 
-Copyright 2026 Brandon Honeycutt
+Copyright 2026 HNY Labs LLC, d/b/a BurrowScope
 
 ## Terms and Conditions
 

@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Brandon Honeycutt
+// SPDX-FileCopyrightText: 2026 HNY Labs LLC
 // SPDX-License-Identifier: FSL-1.1-ALv2
 
 // BurrowScope single-page app. No framework and no build step: the server

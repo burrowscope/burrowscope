@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Brandon Honeycutt
+// SPDX-FileCopyrightText: 2026 HNY Labs LLC
 // SPDX-License-Identifier: FSL-1.1-ALv2
 
 // Package inventory defines the point-in-time snapshot of a vSphere

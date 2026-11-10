@@ -3,11 +3,11 @@
 Version 1.0
 
 Thank you for contributing to BurrowScope. This agreement makes clear what
-rights you give to Brandon Honeycutt ("the Maintainer"), the copyright
-holder of BurrowScope, when you contribute. It lets the Maintainer offer
-BurrowScope under its current license (FSL-1.1-ALv2), under future
-licenses, and in the paid edition, BurrowScope Pro. You keep the copyright
-in your contribution.
+rights you give to HNY Labs LLC, doing business as BurrowScope ("the
+Maintainer"), the copyright holder of BurrowScope, when you contribute. It
+lets the Maintainer offer BurrowScope under its current license
+(FSL-1.1-ALv2), under future licenses, and in the paid edition,
+BurrowScope Pro. You keep the copyright in your contribution.
 
 You accept this agreement by signing it through the CLA check on your pull
 request.

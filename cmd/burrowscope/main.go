@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2026 Brandon Honeycutt
+// SPDX-FileCopyrightText: 2026 HNY Labs LLC
 // SPDX-License-Identifier: FSL-1.1-ALv2
 
 // Command burrowscope is a local, browser-based vSphere inventory and
