@@ -1,0 +1,27 @@
+name: macOS
+
+# The tests on real macOS, weekly and by hand. Not on every push: macOS
+# minutes count ten times against the plan's Actions minutes. CI's Windows
+# job and cross-compiling cover every push.
+on:
+  schedule:
+    - cron: '23 7 * * 1' # Mondays
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test on macOS
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test -count=1 ./...

@@ -7,6 +7,6 @@
     "test": "node --test --test-concurrency=1 ui.test.mjs demo.test.mjs"
   },
   "devDependencies": {
-    "playwright-core": "1.56.1"
+    "playwright-core": "1.65.0"
   }
 }

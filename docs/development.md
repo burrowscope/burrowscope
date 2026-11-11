@@ -122,14 +122,18 @@ or `new Function` appears in `web/static`. See [security.md](security.md).
 ## Continuous integration
 
 `.github/workflows/ci.yml` runs on every push to `main` and every pull
-request:
+request, except those that only change Markdown files or `docs/`
+(Actions minutes are limited on the free plan):
 
 | Job | Runs |
 |---|---|
-| Lint, security scans, tests | `make tools check` on Linux |
+| Lint, security scans, tests | `make tools check` on Linux, and the container image built and run locked down |
 | Browser end-to-end | `make e2e` with headless Chromium on Linux; screenshots uploaded on failure |
-| Test on macOS / Windows | `go vet` + `go test` natively, including the Windows exclusive-bind test |
-| Release binaries | `make cross`, uploaded as the `burrowscope-binaries` artifact (14 days): binaries, Linux tarballs and macOS `.app` zips |
+| Test on Windows | `go vet` + `go test` natively, including the Windows exclusive-bind test |
+| Release binaries | Only for a `v*` tag or a manual run (Actions → CI → Run workflow): `make cross`, uploaded as the `burrowscope-binaries` artifact (14 days): binaries, Linux tarballs and macOS `.app` zips |
+
+`.github/workflows/macos.yml` runs `go vet` + `go test` on macOS every
+Monday and by hand. Not on every push: macOS minutes count ten times.
 
 Hardening:
 - the workflow token is read-only (`contents: read`);
