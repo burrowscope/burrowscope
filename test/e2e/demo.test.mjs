@@ -113,6 +113,35 @@ test('Compare is shown as a Pro feature that explains itself, with no file picke
   assert.equal(picker, false, 'no file picker opened');
 });
 
+test('anything that would open a file says the demo can\u2019t, with no file picker', async () => {
+  await page.goto(base);
+  await page.waitForSelector('text=Needs attention');
+  let picker = false;
+  page.on('filechooser', () => { picker = true; });
+  // How every "open a file" in the app works: a hidden file input, clicked.
+  await page.evaluate(() => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.hidden = true;
+    document.body.append(input);
+    input.click();
+  });
+  await page.waitForSelector('.toast');
+  assert.match(await page.textContent('.toast'), /can’t open files from your computer/);
+  // A visible one, clicked by the user, is stopped too.
+  await page.evaluate(() => {
+    document.querySelector('.toast')?.remove();
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.id = 'visible-file';
+    document.body.append(input);
+  });
+  await page.click('#visible-file');
+  await page.waitForSelector('.toast');
+  await page.waitForTimeout(300);
+  assert.equal(picker, false, 'no file picker opened');
+});
+
 test('opened from disk, it says to use a web server instead of a blank page', async () => {
   const disk = await browser.newPage();
   await disk.goto('file://' + join(site, 'index.html'));

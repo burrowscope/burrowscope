@@ -60,6 +60,22 @@ type Options struct {
 	// Switch, when set, shows "Free | Pro" in the banner: links (relative
 	// to this site, or https) to each edition's demo, and which this is.
 	Switch *Switch
+	// Scenes are actions that work in the demo even though they change
+	// what the app shows (e.g. opening a kept scan). Each is recorded as a
+	// snapshot of its own: from the prepared state, the request is made
+	// and everything is recorded again. In the demo, making that request
+	// switches to its snapshot.
+	Scenes []Scene
+	// Edit, when set, may change a recorded GET response before it is
+	// saved, e.g. to mark what works in the demo. It sees every snapshot's,
+	// and the live log ("/api/logs").
+	Edit func(path string, body []byte) ([]byte, error)
+}
+
+// Scene is a request (a POST under /api/) that the demo answers by
+// switching to a snapshot recorded after it.
+type Scene struct {
+	Method, Path string
 }
 
 // Switch links the free and Pro demos to each other.
@@ -128,12 +144,25 @@ func Build(o Options) (Summary, error) {
 		Port: port, Static: web.Static(), Logs: logs, Edition: o.Edition,
 		Log: slog.New(logs.Handler(slog.NewTextHandler(io.Discard, nil))),
 	})
-	srv.LoadDemo()
 	c := &Client{h: srv.Handler(), token: srv.Token()}
-	if o.Prepare != nil {
-		if err := o.Prepare(c); err != nil {
-			return sum, fmt.Errorf("prepare: %w", err)
+	for _, sc := range o.Scenes {
+		if sc.Method == http.MethodGet || !strings.HasPrefix(sc.Path, "/api/") || strings.Contains(sc.Path, "?") {
+			return sum, fmt.Errorf("scene %s %s: must be a request under /api/ that isn't a GET, without a query", sc.Method, sc.Path)
 		}
+	}
+	// prepared loads the demo data and runs Prepare: the state the demo
+	// opens on, and each scene starts from.
+	prepared := func() error {
+		srv.LoadDemo()
+		if o.Prepare != nil {
+			if err := o.Prepare(c); err != nil {
+				return fmt.Errorf("prepare: %w", err)
+			}
+		}
+		return nil
+	}
+	if err := prepared(); err != nil {
+		return sum, err
 	}
 
 	if err := clearOut(o.Out); err != nil {
@@ -148,66 +177,54 @@ func Build(o Options) (Summary, error) {
 
 	data := siteData{
 		Version: version.Version, Captured: time.Now().UTC().Format("2006-01-02"), Link: o.Link, Switch: o.Switch,
-		API: map[string]json.RawMessage{}, Downloads: map[string]download{},
+		Scenes: map[string]sceneRef{},
 	}
-	record := func(p string) error {
-		w, err := c.get(p)
-		if err != nil {
-			return err
-		}
-		data.API[p] = json.RawMessage(bytes.TrimSpace(w.Body.Bytes()))
-		return nil
-	}
-	for _, p := range append([]string{"/api/state", "/api/overview", "/api/views"}, o.Gets...) {
-		if err := record(p); err != nil {
-			return sum, err
-		}
-	}
-	var views []struct {
-		ID    string `json:"id"`
-		Count int    `json:"count"`
-	}
-	if err := json.Unmarshal(data.API["/api/views"], &views); err != nil {
-		return sum, err
-	}
-	for _, v := range views {
-		p := "/api/views/" + v.ID
-		if err := record(p); err != nil {
-			return sum, err
-		}
-		var view struct {
-			Rev uint64 `json:"rev"`
-		}
-		if err := json.Unmarshal(data.API[p], &view); err != nil {
-			return sum, err
-		}
-		rev := "?rev=" + strconv.FormatUint(view.Rev, 10)
-		for i := range v.Count {
-			w, err := c.get(p + "/rows/" + strconv.Itoa(i) + rev)
-			if err != nil {
-				return sum, err
-			}
-			data.API[p+"/rows/"+strconv.Itoa(i)] = json.RawMessage(bytes.TrimSpace(w.Body.Bytes()))
-		}
-		d, err := c.save(o.Out, "/api/export/csv/"+v.ID)
-		if err != nil {
-			return sum, err
-		}
-		data.Downloads["/api/export/csv/"+v.ID] = d
-	}
-	for _, p := range append([]string{"/api/export/xlsx", "/api/export/json"}, o.Downloads...) {
-		d, err := c.save(o.Out, p)
-		if err != nil {
-			return sum, err
-		}
-		data.Downloads[strings.SplitN(p, "?", 2)[0]] = d
-	}
-	w, err := c.get("/api/logs?after=0")
+	views, err := c.snapshot(&data.snapshot, o, "")
 	if err != nil {
 		return sum, err
 	}
-	data.Logs = json.RawMessage(bytes.TrimSpace(w.Body.Bytes()))
-
+	// The log as it was in the prepared state, before the scenes below.
+	lw, err := c.get("/api/logs?after=0")
+	if err != nil {
+		return sum, err
+	}
+	logLines := bytes.TrimSpace(lw.Body.Bytes())
+	if o.Edit != nil {
+		if logLines, err = o.Edit("/api/logs", logLines); err != nil {
+			return sum, fmt.Errorf("edit /api/logs: %w", err)
+		}
+	}
+	data.Logs = json.RawMessage(logLines)
+	for i, sc := range o.Scenes {
+		// Back to the prepared state: closing the scan also resets the
+		// edition's state for it.
+		if w := c.Do(http.MethodPost, "/api/disconnect", ""); w.Code != http.StatusOK {
+			return sum, fmt.Errorf("scene %s %s: closing the scan: %d %s", sc.Method, sc.Path, w.Code, w.Body.String())
+		}
+		if err := prepared(); err != nil {
+			return sum, err
+		}
+		w := c.Do(sc.Method, sc.Path, "")
+		if w.Code < 200 || w.Code > 299 {
+			return sum, fmt.Errorf("scene %s %s: %d %s", sc.Method, sc.Path, w.Code, w.Body.String())
+		}
+		var snap snapshot
+		if _, err := c.snapshot(&snap, o, "scene-"+strconv.Itoa(i+1)+"/"); err != nil {
+			return sum, fmt.Errorf("scene %s %s: %w", sc.Method, sc.Path, err)
+		}
+		b, err := json.Marshal(snap)
+		if err != nil {
+			return sum, err
+		}
+		file := "demo-scene-" + strconv.Itoa(i+1) + ".json"
+		if err := write(filepath.Join(o.Out, file), b); err != nil {
+			return sum, err
+		}
+		data.Scenes[strings.ToUpper(sc.Method)+" "+sc.Path] = sceneRef{
+			File: file, Status: w.Code, Response: json.RawMessage(bytes.TrimSpace(w.Body.Bytes())),
+		}
+		sum.Bytes += len(b)
+	}
 	b, err := json.Marshal(data)
 	if err != nil {
 		return sum, err
@@ -215,7 +232,77 @@ func Build(o Options) (Summary, error) {
 	if err := write(filepath.Join(o.Out, "demo-data.json"), b); err != nil {
 		return sum, err
 	}
-	return Summary{Views: len(views), Bytes: len(b)}, nil
+	sum.Views = views
+	sum.Bytes += len(b)
+	return sum, nil
+}
+
+// snapshot records everything the app reads in the current state: the
+// state, overview and views with every row, an edition's own endpoints,
+// and the exports as files under downloads/<dir>. It returns how many
+// views there are.
+func (c *Client) snapshot(snap *snapshot, o Options, dir string) (int, error) {
+	snap.API = map[string]json.RawMessage{}
+	snap.Downloads = map[string]download{}
+	record := func(p string) error {
+		w, err := c.get(p)
+		if err != nil {
+			return err
+		}
+		body := bytes.TrimSpace(w.Body.Bytes())
+		if o.Edit != nil {
+			if body, err = o.Edit(p, body); err != nil {
+				return fmt.Errorf("edit %s: %w", p, err)
+			}
+		}
+		snap.API[p] = json.RawMessage(body)
+		return nil
+	}
+	for _, p := range append([]string{"/api/state", "/api/overview", "/api/views"}, o.Gets...) {
+		if err := record(p); err != nil {
+			return 0, err
+		}
+	}
+	var views []struct {
+		ID    string `json:"id"`
+		Count int    `json:"count"`
+	}
+	if err := json.Unmarshal(snap.API["/api/views"], &views); err != nil {
+		return 0, err
+	}
+	for _, v := range views {
+		p := "/api/views/" + v.ID
+		if err := record(p); err != nil {
+			return 0, err
+		}
+		var view struct {
+			Rev uint64 `json:"rev"`
+		}
+		if err := json.Unmarshal(snap.API[p], &view); err != nil {
+			return 0, err
+		}
+		rev := "?rev=" + strconv.FormatUint(view.Rev, 10)
+		for i := range v.Count {
+			w, err := c.get(p + "/rows/" + strconv.Itoa(i) + rev)
+			if err != nil {
+				return 0, err
+			}
+			snap.API[p+"/rows/"+strconv.Itoa(i)] = json.RawMessage(bytes.TrimSpace(w.Body.Bytes()))
+		}
+		d, err := c.save(o.Out, dir, "/api/export/csv/"+v.ID)
+		if err != nil {
+			return 0, err
+		}
+		snap.Downloads["/api/export/csv/"+v.ID] = d
+	}
+	for _, p := range append([]string{"/api/export/xlsx", "/api/export/json"}, o.Downloads...) {
+		d, err := c.save(o.Out, dir, p)
+		if err != nil {
+			return 0, err
+		}
+		snap.Downloads[strings.SplitN(p, "?", 2)[0]] = d
+	}
+	return len(views), nil
 }
 
 func safeLink(l string) bool {
@@ -229,15 +316,31 @@ func safeLink(l string) bool {
 	return u.Scheme == "https" && u.Host != ""
 }
 
-// siteData is demo-data.json, read by demo.js.
+// siteData is demo-data.json, read by demo.js: the snapshot the demo
+// opens on, and where each scene's is.
 type siteData struct {
-	Version   string                     `json:"version"`
-	Captured  string                     `json:"captured"`
-	Link      string                     `json:"link"`
-	Switch    *Switch                    `json:"switch,omitempty"`
+	Version  string  `json:"version"`
+	Captured string  `json:"captured"`
+	Link     string  `json:"link"`
+	Switch   *Switch `json:"switch,omitempty"`
+	snapshot
+	Logs   json.RawMessage     `json:"logs"`
+	Scenes map[string]sceneRef `json:"scenes"`
+}
+
+// snapshot is what the app reads in one state: API responses by path, and
+// exports by path.
+type snapshot struct {
 	API       map[string]json.RawMessage `json:"api"`
-	Logs      json.RawMessage            `json:"logs"`
 	Downloads map[string]download        `json:"downloads"`
+}
+
+// sceneRef is a scene in demo-data.json, keyed by "METHOD /path": the
+// response to the request itself, and the file with what follows.
+type sceneRef struct {
+	File     string          `json:"file"`
+	Status   int             `json:"status"`
+	Response json.RawMessage `json:"response"`
 }
 
 // download is an export recorded as a file next to the site.
@@ -247,8 +350,9 @@ type download struct {
 	Type string `json:"type"`
 }
 
-// save records a download under downloads/, named as the server names it.
-func (c *Client) save(out, path string) (download, error) {
+// save records a download under downloads/<dir>, named as the server
+// names it.
+func (c *Client) save(out, dir, path string) (download, error) {
 	w, err := c.get(path)
 	if err != nil {
 		return download{}, err
@@ -258,10 +362,10 @@ func (c *Client) save(out, path string) (download, error) {
 	if err != nil || name == "" || name != filepath.Base(name) || name == "." || name == ".." {
 		return download{}, fmt.Errorf("GET %s: bad file name %q", path, name)
 	}
-	if err := write(filepath.Join(out, "downloads", name), w.Body.Bytes()); err != nil {
+	if err := write(filepath.Join(out, "downloads", filepath.FromSlash(dir), name), w.Body.Bytes()); err != nil {
 		return download{}, err
 	}
-	return download{File: "downloads/" + name, Name: name, Type: w.Header().Get("Content-Type")}, nil
+	return download{File: "downloads/" + dir + name, Name: name, Type: w.Header().Get("Content-Type")}, nil
 }
 
 // marker is the first file written into every site; an existing output

@@ -212,15 +212,24 @@ package does the work (`tools/mkdemo` is its command line):
 
 It works for any edition: `demosite.Options` takes the edition, its own
 endpoints to record (`Gets`, `Downloads`), and a `Prepare` step that can
-call the server first (e.g. open a comparison). An edition's browser
+call the server first (e.g. open a comparison). `Scenes` are actions that
+should work in the demo although they change what the app shows (Pro:
+opening or comparing a kept scan). Each is recorded as a snapshot of its
+own: from the prepared state (the scan is closed, which resets the edition,
+and loaded and prepared again), the request is made and everything is
+recorded again, into `demo-scene-N.json` and `downloads/scene-N/`. `Edit`
+may change a recorded response first (Pro marks those scans "try it"). An edition's browser
 modules are copied under `ext/`; the app imports them relative to the
 page, so a demo also works from a folder such as `/demo/pro/`. Pro builds
 its own demo with it, in its own repository.
 
 `demo.js` is a classic script, so it runs before the app's module. It
-replaces `fetch` for `/api/*` and answers from `demo-data.json`. Anything
-that would scan or import is refused with a message, which the app shows
-as a notice; Quit and Close go back to the site's home page. It also puts a
+replaces `fetch` for `/api/*` and answers from `demo-data.json`. A scene's
+request switches it to that scene's snapshot. Anything else that would
+scan, import or change something is refused with a message, which the app
+shows as a notice. Every file picker (the app's hidden file inputs, and
+any visible one) shows a notice that the demo can't open files instead.
+Quit and Close go back to the site's home page. It also puts a
 "Demo" banner with a "Get BurrowScope" link (`DEMO_LINK`) at the bottom of
 the page, and, when built with `-pro-demo`, a "Free | Pro" switch to the
 other edition's demo. The site uses relative paths, so it works from a

@@ -7,9 +7,12 @@
 // before the app's module and replaces window.fetch for /api/* requests,
 // answering from demo-data.json: responses recorded from the real server
 // with demo data loaded (see the demosite package). Reading works everywhere,
-// including row details, the live log and every export download. Anything
-// that would scan or import is refused with a message, which the app shows
-// as its usual notice. Quit and Close go back to the site's home page.
+// including row details, the live log and every export download. A few
+// actions (scenes, e.g. opening a kept scan) switch to a snapshot recorded
+// after them. Anything else that would scan, import or change something is
+// refused with a message, which the app shows as its usual notice, and file
+// pickers say the demo can't open files. Quit and Close go back to the
+// site's home page.
 //
 // Like the app, it builds DOM only with createElement/textContent.
 (function () {
@@ -22,8 +25,11 @@
   const realFetch = window.fetch.bind(window);
   let data = null;
   const load = () => (data ??= realFetch('demo-data.json').then((r) => r.json()));
+  // The snapshot being shown: demo-data.json's own, or a scene's.
+  let shown = null;
   const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
-  const REFUSED = 'This is the BurrowScope demo with sample data, so it cannot scan or import. Download BurrowScope to use it on your own vCenter.';
+  const REFUSED = 'This is the BurrowScope demo with sample data, so it can’t do that. Download BurrowScope to use it on your own vCenter.';
+  const NO_FILES = 'This is the BurrowScope demo, so it can’t open files from your computer. Download BurrowScope to open and compare your own saved scans.';
   const HOME_DELAY_MS = 2500;
 
   const el = (tag, cls, text) => {
@@ -58,6 +64,33 @@
     setTimeout(() => t.remove(), 8000);
   }
 
+  // Every "open a file" in the app clicks a hidden file input. In the demo
+  // there is nothing to open a file with: say so instead of showing the
+  // browser's file picker.
+  const isFile = (input) => input instanceof HTMLInputElement && input.type === 'file';
+  const realClick = HTMLInputElement.prototype.click;
+  HTMLInputElement.prototype.click = function demoClick() {
+    if (isFile(this)) return notice(NO_FILES);
+    return realClick.call(this);
+  };
+  if (HTMLInputElement.prototype.showPicker) {
+    const realShowPicker = HTMLInputElement.prototype.showPicker;
+    HTMLInputElement.prototype.showPicker = function demoShowPicker() {
+      if (isFile(this)) return notice(NO_FILES);
+      return realShowPicker.call(this);
+    };
+  }
+  // A visible file input, or a label for one, would open the picker without
+  // calling click(): stop that too.
+  document.addEventListener('click', (e) => {
+    const t = e.target instanceof Element ? e.target.closest('input[type=file], label') : null;
+    const input = t instanceof HTMLLabelElement ? t.control : t;
+    if (isFile(input)) {
+      e.preventDefault();
+      notice(NO_FILES);
+    }
+  }, true);
+
   // The app calls the API at the site root (fetch('/api/…')), whatever
   // path the demo itself is served from; nothing else is intercepted.
   window.fetch = async function demoFetch(input, init = {}) {
@@ -67,22 +100,29 @@
     const method = init.method || (input instanceof Request ? input.method : 'GET');
     const d = await load();
 
+    const snap = shown || d;
+
     if (method.toUpperCase() !== 'GET') {
       if (path === '/api/ping') return new Response(null, { status: 204 });
       if (path === '/api/quit') return leave('quit', d);
       if (path === '/api/disconnect') return leave('close', d);
+      const scene = d.scenes?.[method.toUpperCase() + ' ' + path];
+      if (scene) {
+        shown = await (await realFetch(scene.file)).json();
+        return json(scene.response, scene.status);
+      }
       return json({ error: REFUSED }, 403);
     }
     if (path === '/api/logs') {
       const after = Number(url.searchParams.get('after')) || 0;
       return json(after ? { entries: [], last: after } : d.logs);
     }
-    if (Object.hasOwn(d.downloads, path)) {
-      const f = d.downloads[path];
+    if (Object.hasOwn(snap.downloads, path)) {
+      const f = snap.downloads[path];
       const blob = await (await realFetch(f.file)).blob();
       return new Response(blob, { headers: { 'Content-Type': f.type, 'Content-Disposition': 'attachment; filename="' + f.name + '"' } });
     }
-    if (Object.hasOwn(d.api, path)) return json(d.api[path]);
+    if (Object.hasOwn(snap.api, path)) return json(snap.api[path]);
     return json({ error: 'no such endpoint' }, 404);
   };
 
