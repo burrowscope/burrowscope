@@ -116,6 +116,9 @@ func (s *Server) validToken(r *http.Request) bool {
 }
 
 func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
+	// Like a sign-in, this comes before the token check and is tiny: don't
+	// let a slow sender hold the connection.
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(loginTimeout))
 	var req struct {
 		Boot string `json:"boot"`
 	}

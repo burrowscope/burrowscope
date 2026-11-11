@@ -7,7 +7,10 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/vmware/govmomi/simulator"
@@ -65,4 +68,28 @@ func TestConnectPinsUntrustedCertificate(t *testing.T) {
 		t.Fatalf("pinned: %v", err)
 	}
 	_ = s.Logout(ctx)
+}
+
+func TestConnectFollowsNoRedirect(t *testing.T) {
+	// A trusted vCenter (pinned) redirects the SDK elsewhere, to a server
+	// with a certificate the pin also accepts: the client must not follow.
+	// A 302 (Go follows it as a GET, with the session cookie); a 307 isn't
+	// followed anyway, as govmomi's request body can't be sent again.
+	var reached atomic.Bool
+	elsewhere := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached.Store(true) }))
+	defer elsewhere.Close()
+	vc := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "https://"+elsewhere.Listener.Addr().String()+"/sdk", http.StatusFound)
+	}))
+	defer vc.Close()
+	elsewhere.TLS = &tls.Config{Certificates: vc.TLS.Certificates}
+	elsewhere.StartTLS()
+	pin := Fingerprint(vc.Certificate())
+	_, err := Connect(context.Background(), Credentials{Server: strings.TrimPrefix(vc.URL, "https://"), Username: "user", Password: "pass", Fingerprint: pin})
+	if err == nil {
+		t.Fatal("connected through a redirect")
+	}
+	if reached.Load() {
+		t.Error("the redirect was followed")
+	}
 }

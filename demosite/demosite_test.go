@@ -58,6 +58,7 @@ func TestBuildChecksLinks(t *testing.T) {
 		{Link: "http://burrowscope.com/"},
 		{Link: "https://burrowscope.com/", Switch: &Switch{Free: "javascript:alert(1)", Pro: "pro/", Current: "free"}},
 		{Link: "https://burrowscope.com/", Switch: &Switch{Free: "./", Pro: "//evil.example/", Current: "free"}},
+		{Link: "https://burrowscope.com/", Switch: &Switch{Free: "./", Pro: `/\evil.example/`, Current: "free"}},
 		{Link: "https://burrowscope.com/", Switch: &Switch{Free: "./", Pro: "pro/", Current: "team"}},
 	} {
 		o.Out = filepath.Join(t.TempDir(), "demo")

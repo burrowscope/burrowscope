@@ -307,7 +307,9 @@ func (c *Client) snapshot(snap *snapshot, o Options, dir string) (int, error) {
 
 func safeLink(l string) bool {
 	u, err := url.Parse(l)
-	if err != nil || l == "" {
+	// Browsers read a backslash as a slash, so "/\evil.example" would
+	// be another site: none in a link.
+	if err != nil || l == "" || strings.Contains(l, `\`) {
 		return false
 	}
 	if u.Scheme == "" && u.Host == "" {

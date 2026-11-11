@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -104,6 +105,9 @@ func Connect(ctx context.Context, cred Credentials) (*Session, error) {
 	// the password is not kept in the long-lived client's URL.
 	sc := soap.NewClient(u, false)
 	sc.DefaultTransport().DialTLSContext = pinnedDialer(pin)
+	// The SDK never needs a redirect; following one would send the session
+	// (and the login that follows) to wherever a server pointed it.
+	sc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	vc, err := vim25.NewClient(ctx, sc)
 	if err != nil {
 		return nil, fmt.Errorf("connect to %s: %w", u.Host, redactURLError(err))
