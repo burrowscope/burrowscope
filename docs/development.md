@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- Go 1.27.3 (`go.mod` pins the toolchain; `GOTOOLCHAIN=auto` downloads it)
+- Go 1.27.4 (`go.mod` pins the toolchain; `GOTOOLCHAIN=auto` downloads it)
 - `make`, and `node` (22+) for the JavaScript check and browser tests
 
 ```sh
@@ -106,7 +106,8 @@ with the documented lockdown flags. See [container.md](container.md).
   - Quit and Close ask in an in-page dialog (Cancel and Esc keep the scan)
   - the demo site (`demo.test.mjs`), served from a subpath with no server:
     Overview and banner, row details, a real CSV download, the live log,
-    refused actions, and the message shown when it is opened from disk
+    refused actions, no file picker anywhere, and the message shown when it
+    is opened from disk
 
   Screenshots go to `test/e2e/artifacts/` (gitignored). POSIX only. Set
   `CHROME_PATH` to use an existing Chrome.
