@@ -35,7 +35,7 @@ const PRO_FEATURES = [
   { key: 'compare', place: 'bar', icon: 'compare', label: 'Compare…', title: 'Compare scans',
     text: 'Compare this scan with earlier saved scans to see what was added, removed or changed.' },
   { key: 'report', place: 'export', icon: 'report', label: 'Report…', sub: 'Print-ready summary for managers and audits',
-    title: 'A report for managers and audits', text: 'One print-ready HTML file: summary, risks, capacity and compliance.' },
+    title: 'A report for managers and audits', text: 'A PDF: summary, risks, capacity and compliance.' },
   { key: 'history', place: 'more', icon: 'history', label: 'History…', sub: 'Scans kept on this computer',
     title: 'Scan history and trends', text: 'Keep every scan and watch VMs, storage and findings change over time.' },
   { key: 'vcenters', place: 'more', icon: 'server', label: 'Add vCenter…', sub: 'Up to 10 in one report',
