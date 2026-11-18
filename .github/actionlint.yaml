@@ -1,0 +1,6 @@
+# The pinned actionlint predates GitHub's ubuntu-26.04 runner label, so it
+# reports it as unknown. Declare it here; drop this once a newer actionlint
+# (bumped in the Makefile) knows the label.
+self-hosted-runner:
+  labels:
+    - ubuntu-26.04
