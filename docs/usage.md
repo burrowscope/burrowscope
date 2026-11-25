@@ -92,7 +92,7 @@ Alternatively **Open a saved scan (.json)** or **Explore with demo data**.
   filter gets its own row in a view.
 - **Sidebar** — **Overview**, then collapsible groups (collapsed by
   default): Compute, Storage, Network, Health & hygiene, Compliance, and
-  **BurrowScope** (the live log). The group you're working in opens
+  **BurrowScope** (the live log, and help & feedback). The group you're working in opens
   automatically. Type in **Find a view…** to search all views by name or
   RVTools tab name.
 - **Sidebar foot** — what's loaded (server, source and collection time),
@@ -138,6 +138,15 @@ even if BurrowScope was started without `-verbose`; that flag only affects
 the terminal. Raise the level (Info, Warn, Error) to see less, use the top
 bar to filter lines, and **Pause** to stop it scrolling. The last 5,000
 lines are kept, in memory only.
+
+## Help & feedback
+
+**BurrowScope › Help & feedback** is how to reach us. **Email support**
+and **Suggest a feature** open your email app with a message to
+support@burrowscope.com, the subject set and your BurrowScope version
+filled in; you choose what to send. **Copy address** copies the address
+instead, and **See the roadmap** opens what's planned in your browser.
+BurrowScope itself sends nothing.
 
 Tables show 500 rows at a time; use **Show more** at the bottom.
 

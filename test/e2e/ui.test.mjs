@@ -324,6 +324,31 @@ test('the live log shows what BurrowScope is doing, verbose by default', async (
   await page.waitForSelector('text=Needs attention');
 });
 
+test('Help & feedback: support and feature requests by email, nothing sent by the app', async () => {
+  await page.click('.nav-item:has-text("Help & feedback")');
+  await page.waitForSelector('h1:text-is("Help & feedback")');
+  assert.ok(page.url().endsWith('#/support'), page.url());
+  assert.equal(await page.getAttribute('.nav-item[aria-current=page]', 'class'), 'nav-item is-active');
+  const help = await page.getAttribute('button:text-is("Email support")', 'data-mailto');
+  const idea = await page.getAttribute('button:text-is("Suggest a feature")', 'data-mailto');
+  for (const [link, subject] of [[help, 'BurrowScope support'], [idea, 'BurrowScope feature request']]) {
+    const u = new URL(link);
+    assert.equal(u.protocol + u.pathname, 'mailto:support@burrowscope.com');
+    assert.equal(u.searchParams.get('subject'), subject);
+    assert.match(u.searchParams.get('body'), /\n--\nBurrowScope \S+$/, 'the version is filled in');
+  }
+  // The roadmap opens in a new tab; nothing is fetched from anywhere.
+  const opened = [];
+  await page.exposeFunction('noteOpen', (u) => opened.push(u));
+  await page.evaluate(() => { window.open = (u) => { window.noteOpen(u); return null; }; });
+  await page.click('button:text-is("See the roadmap")');
+  for (let i = 0; i < 40 && !opened.length; i++) await page.waitForTimeout(50);
+  assert.deepEqual(opened, ['https://burrowscope.com/roadmap/']);
+  await page.screenshot({ path: join(artifacts, 'help-feedback.png') });
+  await page.click('.nav-home');
+  await page.waitForSelector('text=Needs attention');
+});
+
 test('hostile inventory text renders as text, never markup', async () => {
   const payload = '<img src=x onerror=alert("xss")><script>alert("xss2")</script>';
   const auth = { Authorization: 'Bearer ' + (await token()) };

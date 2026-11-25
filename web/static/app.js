@@ -30,6 +30,10 @@ const LOG_TONES = { __proto__: null, DEBUG: 'muted', INFO: 'ok', WARN: 'warn', E
 // Features of BurrowScope Pro, shown in the free edition as placeholders.
 // An edition module that registers an action with the same key replaces it.
 const PRO_SITE = 'burrowscope.com';
+// Help & feedback: fixed addresses only. BurrowScope sends nothing itself;
+// these open the user's email app or browser.
+const SUPPORT_EMAIL = 'support@burrowscope.com';
+const ROADMAP_URL = 'https://burrowscope.com/roadmap/';
 // place: 'bar' (a top-bar button), 'export' or 'more' (a menu item).
 const PRO_FEATURES = [
   { key: 'compare', place: 'bar', icon: 'compare', label: 'Compare…', title: 'Compare scans',
@@ -142,6 +146,7 @@ window.addEventListener('hashchange', () => {
 
 function parseRoute() {
   if (location.hash === '#/logs') return { name: 'logs' };
+  if (location.hash === '#/support') return { name: 'support' };
   const m = location.hash.match(/^#\/view\/([a-z0-9-]+)$/);
   return m ? { name: 'view', id: m[1] } : { name: 'overview' };
 }
@@ -149,6 +154,11 @@ function parseRoute() {
 function goLogs() {
   if (location.hash === '#/logs') return;
   location.hash = '#/logs';
+}
+
+function goSupport() {
+  if (location.hash === '#/support') return;
+  location.hash = '#/support';
 }
 
 function go(id) {
@@ -810,12 +820,12 @@ const APP_GROUP = 'BurrowScope';
 function renderNav() {
   const q = state.navQuery.trim().toLowerCase();
   const route = state.route;
-  const active = route.name === 'view' ? route.id : route.name === 'logs' ? 'logs' : null;
+  const active = route.name === 'view' ? route.id : route.name === 'logs' || route.name === 'support' ? route.name : null;
   document.querySelector('.nav-home')?.classList.toggle('is-active', !active);
   document.querySelector('.nav-home')?.setAttribute('aria-current', active ? 'false' : 'page');
 
   const items = (g) => (g === APP_GROUP
-    ? [{ id: 'logs', label: 'Live log', tab: 'log', go: goLogs }]
+    ? [{ id: 'logs', label: 'Live log', tab: 'log', go: goLogs }, { id: 'support', label: 'Help & feedback', tab: 'support', go: goSupport }]
     : state.views.filter((v) => v.group === g).map((v) => ({ id: v.id, label: v.label, tab: v.tab, go: () => go(v.id) })))
     .filter((v) => !q || (v.label + ' ' + v.tab).toLowerCase().includes(q));
 
@@ -879,6 +889,52 @@ function renderLogs() {
   renderLogList();
   pollLogs();
   logs.timer = setInterval(pollLogs, LOG_POLL_MS);
+}
+
+// ---------- help & feedback ----------
+
+// mailto builds an email to support with the subject and a starting body;
+// the product and version (from the server, not inventory) help us answer.
+function mailto(subject, prompt) {
+  const body = prompt + '\n\n\n--\n' + [productName(), state.info?.version].filter(Boolean).join(' ');
+  return 'mailto:' + SUPPORT_EMAIL + '?subject=' + encodeURIComponent(subject) + '&body=' + encodeURIComponent(body);
+}
+
+function renderSupport() {
+  state.openGroups.add(APP_GROUP);
+  renderNav();
+  const help = mailto(productName() + ' support', 'What happened, and what did you expect to happen?');
+  const idea = mailto(productName() + ' feature request', 'What would you like BurrowScope to do, and what would it help you with?');
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(SUPPORT_EMAIL);
+      toast('Copied ' + SUPPORT_EMAIL + '.');
+    } catch {
+      toast('Our address is ' + SUPPORT_EMAIL + '.');
+    }
+  };
+  mount(shell.main,
+    h('div', { class: 'view-head' },
+      h('div', { class: 'stack-6' },
+        h('div', { class: 'muted small' }, APP_GROUP),
+        h('h1', {}, 'Help & feedback'),
+        h('p', { class: 'muted desc' }, 'Questions, problems or ideas: write to us. BurrowScope sends nothing on its own. These buttons open your email app, and you choose what to send.'))),
+    h('div', { class: 'support-grid' },
+      h('section', { class: 'panel support-card stack-12', 'aria-labelledby': 'support-help' },
+        h('h2', { id: 'support-help' }, 'Get help'),
+        h('p', {}, 'Something not working, or not sure how to do something? Email support and we’ll get back to you.'),
+        h('p', { class: 'muted small' }, 'Say what you were doing and what you saw. Your version is filled in for you. Leave out passwords, and anything from your inventory you’d rather not share.'),
+        h('div', { class: 'actions' },
+          h('button', { type: 'button', class: 'btn btn-primary', 'data-mailto': help, onclick: () => { location.href = help; } }, 'Email support'),
+          h('button', { type: 'button', class: 'btn', onclick: copy }, 'Copy address')),
+        h('p', { class: 'mono small' }, SUPPORT_EMAIL)),
+      h('section', { class: 'panel support-card stack-12', 'aria-labelledby': 'support-idea' },
+        h('h2', { id: 'support-idea' }, 'Request a feature'),
+        h('p', {}, 'Missing a view, a column or a check? Tell us what you need and why. Feature requests decide what we build next.'),
+        h('p', { class: 'muted small' }, 'The roadmap shows what’s planned, such as Proxmox VE support.'),
+        h('div', { class: 'actions' },
+          h('button', { type: 'button', class: 'btn btn-primary', 'data-mailto': idea, onclick: () => { location.href = idea; } }, 'Suggest a feature'),
+          h('button', { type: 'button', class: 'btn', onclick: () => window.open(ROADMAP_URL, '_blank', 'noopener,noreferrer') }, 'See the roadmap')))));
 }
 
 function stopLogs() {
@@ -964,6 +1020,7 @@ async function onRoute() {
   shell.filterBox.classList.toggle('is-disabled', !filtering);
 
   if (route.name === 'logs') return renderLogs();
+  if (route.name === 'support') return renderSupport();
   if (route.name !== 'view') return renderOverview();
   if (!summary) {
     mount(shell.main, h('h1', {}, 'View not found'), h('button', { type: 'button', class: 'link-btn', onclick: () => go(null) }, 'Back to Overview'));

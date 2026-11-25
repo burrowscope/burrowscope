@@ -298,6 +298,11 @@ button.hbar:hover { background: var(--hover); }
 .title-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .tab-badge { padding: 2px 8px; border-radius: 4px; background: var(--muted-bg); font-size: 12px; color: var(--muted-ink); }
 .desc { max-width: 720px; }
+/* Help & feedback */
+.support-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; margin-top: 20px; max-width: 960px; }
+.support-card { padding: 20px; }
+.support-card h2 { margin: 0; font-size: 17px; }
+.support-card p { margin: 0; max-width: 60ch; }
 .notice { display: flex; align-items: flex-start; gap: 6px; padding: 12px 14px; border-radius: var(--radius); background: var(--warn-bg); color: var(--warn-ink); }
 .notice[hidden] { display: none; }
 .notice svg { flex: none; margin-top: 1px; }
