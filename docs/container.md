@@ -7,8 +7,14 @@ disk.
 ## Build
 
 ```sh
-make docker            # burrowscope:<version> and burrowscope:latest
+make docker            # burrowscope:<version> and burrowscope:latest, for this machine
+make docker-images     # Intel and Arm (linux/amd64, linux/arm64) in one image,
+                       # as dist/burrowscope-<version>.oci.tar
 ```
+
+`docker-images` cross-compiles, so it needs no emulation. Load its archive
+with `docker load -i` (Docker's containerd image store loads both
+platforms), or push it to a registry with a tool such as skopeo or crane.
 
 ## Run
 

@@ -18,7 +18,7 @@ GOWINRES_VERSION      := v0.3.3
 
 export CGO_ENABLED := 0
 
-.PHONY: help build run docker spdx-check demo demo-site demo-serve test cover e2e e2e-setup lint fmt fmt-check vet js-check sec vuln check tools icons linux mac windows cross clean tidy
+.PHONY: help build run docker docker-images spdx-check demo demo-site demo-serve test cover e2e e2e-setup lint fmt fmt-check vet js-check sec vuln check tools icons linux mac windows cross clean tidy
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  \033[36m%-11s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -28,6 +28,13 @@ build: ## Build for this machine into ./dist
 
 docker: ## Build the locked-down container image burrowscope:$(VERSION) (see docs/container.md)
 	docker build --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) -t $(BINARY):$(VERSION) -t $(BINARY):latest .
+
+# Both architectures in one multi-platform image, written as an OCI archive
+# (no registry yet): load it with `docker load -i`, or push it with a
+# registry tool such as skopeo or crane.
+docker-images: ## Build the image for Intel and Arm (linux/amd64, linux/arm64) into dist/burrowscope-$(VERSION).oci.tar
+	docker buildx build --platform linux/amd64,linux/arm64 --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) \
+	  -t $(BINARY):$(VERSION) -o type=oci,dest=$(DIST)/$(BINARY)-$(VERSION).oci.tar .
 
 run: build ## Build and run (opens your browser)
 	$(DIST)/$(BINARY)$(shell go env GOEXE)

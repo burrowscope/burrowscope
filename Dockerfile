@@ -2,15 +2,18 @@
 # image, run as a non-root user with nothing writable. See docs/container.md
 # for the run command; it publishes the port to the host's loopback only.
 
-# golang:1.27.4-alpine, pinned by digest.
-FROM golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf AS build
+# golang:1.27.4-alpine, pinned by digest. It runs on the build machine's
+# platform and cross-compiles for the target, so the Arm image (make
+# docker-images) needs no emulation.
+FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 ARG VERSION=dev
 ARG COMMIT=unknown
-RUN CGO_ENABLED=0 go build -trimpath \
+ARG TARGETOS TARGETARCH
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
       -ldflags "-s -w -X github.com/burrowscope/burrowscope/internal/version.Version=${VERSION} -X github.com/burrowscope/burrowscope/internal/version.Commit=${COMMIT}" \
       -o /out/burrowscope ./cmd/burrowscope
 
