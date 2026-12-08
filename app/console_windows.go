@@ -20,20 +20,42 @@ var (
 
 // attachConsole reports whether output can be seen. Started from cmd or
 // PowerShell, a GUI build reattaches to that console and prints there; a
-// console build (go build without -H windowsgui) already has one.
+// console build (go build without -H windowsgui) already has one. Output
+// redirected to a file or pipe (burrowscope.exe -version > out.txt) keeps
+// going there: only a stream with no handle of its own is pointed at the
+// console.
 func attachConsole() bool {
+	outOK, errOK := usable(syscall.Stdout), usable(syscall.Stderr)
+	if outOK && errOK {
+		return true
+	}
 	const attachParentProcess = ^uintptr(0) // ATTACH_PARENT_PROCESS, (DWORD)-1
 	r, _, err := procAttachConsole.Call(attachParentProcess)
 	if r == 0 {
 		// ERROR_ACCESS_DENIED: this process already has a console.
-		return errors.Is(err, syscall.ERROR_ACCESS_DENIED)
+		return errors.Is(err, syscall.ERROR_ACCESS_DENIED) || outOK || errOK
 	}
 	f, err := os.OpenFile("CONOUT$", os.O_RDWR, 0)
 	if err != nil {
+		return outOK || errOK
+	}
+	if !outOK {
+		os.Stdout = f
+	}
+	if !errOK {
+		os.Stderr = f
+	}
+	return true
+}
+
+// usable reports whether h is a real file, pipe or console the process was
+// given. A GUI program started without redirection gets none.
+func usable(h syscall.Handle) bool {
+	if h == 0 || h == syscall.InvalidHandle {
 		return false
 	}
-	os.Stdout, os.Stderr = f, f
-	return true
+	t, err := syscall.GetFileType(h)
+	return err == nil && t != syscall.FILE_TYPE_UNKNOWN
 }
 
 // showMessage pops up a message box: without a console, this is the only
