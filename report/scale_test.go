@@ -4,6 +4,7 @@
 package report_test
 
 import (
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -70,4 +71,39 @@ func TestAttentionScalesLinearly(t *testing.T) {
 		}
 	}
 	t.Error("no E1000 attention item")
+}
+
+// Datastore, cluster, pool and port-group names need not be unique in a
+// scan, and a row's detail lists everything sharing its name. Built for
+// every row up front, n same-named datastores with n VMs on them made n²
+// cells; details must be built only when a row is opened.
+func TestSameNamedObjectsBuildLazily(t *testing.T) {
+	const n = 500
+	inv := &inventory.Inventory{SchemaVersion: inventory.SchemaVersion}
+	for i := range n {
+		s := strconv.Itoa(i)
+		inv.Clusters = append(inv.Clusters, inventory.Cluster{Name: "c"})
+		inv.Hosts = append(inv.Hosts, inventory.Host{Name: "h" + s, Cluster: "c",
+			PortGroups: []inventory.PortGroup{{Name: "net"}}})
+		inv.ResourcePools = append(inv.ResourcePools, inventory.ResourcePool{Path: "c/Resources"})
+		inv.Datastores = append(inv.Datastores, inventory.Datastore{Name: "x", Hosts: []string{"h0"}})
+		inv.DVPortGroups = append(inv.DVPortGroups, inventory.DVPortGroup{Name: "net"})
+		inv.VMs = append(inv.VMs, inventory.VM{Name: "vm" + s, Host: "h" + s, Datastore: "x", ResourcePool: "c/Resources",
+			NICs: []inventory.NIC{{Network: "net"}}})
+	}
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	r := report.Build(inv, now)
+	runtime.ReadMemStats(&after)
+	if got := after.TotalAlloc - before.TotalAlloc; got > 64<<20 {
+		t.Errorf("Build allocated %d MiB", got>>20)
+	}
+	// Opening a row still lists everything that shares its name.
+	detail, _ := r.RowDetail("datastores", 0)
+	for _, s := range detail {
+		if s.Title == "Virtual machines" && len(s.Rows) != n {
+			t.Errorf("datastore detail lists %d VMs, want %d", len(s.Rows), n)
+		}
+	}
 }

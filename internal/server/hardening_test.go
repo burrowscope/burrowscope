@@ -14,9 +14,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/burrowscope/burrowscope/edition"
+	"github.com/burrowscope/burrowscope/internal/logbuf"
 )
 
 // closedPort is a loopback address nothing listens on.
@@ -33,6 +35,39 @@ func closedPort(t *testing.T) string {
 
 func connectBody(server string) string {
 	return `{"server":"` + server + `","username":"ro","password":"pw"}`
+}
+
+// The connect error's detail hidden from the response must not reach
+// browsers another way: in network mode /api/logs serves no log (it would
+// also show other users' addresses and vCenter usernames), only a note
+// that the log is on the server. Local mode keeps the live log.
+func TestNetworkModeServesNoLog(t *testing.T) {
+	addr := closedPort(t)
+	var out bytes.Buffer
+	logs := logbuf.New()
+	n := newNetServer(t, func(c *Config) {
+		c.Log = slog.New(logs.Handler(slog.NewTextHandler(&out, nil)))
+		c.Logs = logs
+	})
+	tok := n.login(t, "alice")
+	n.call(http.MethodPost, "/api/connect", connectBody(addr), tok)
+	w := n.call(http.MethodGet, "/api/logs?after=0", "", tok)
+	if w.Code != http.StatusOK || strings.Contains(strings.ToLower(w.Body.String()), "refused") ||
+		!strings.Contains(w.Body.String(), `"entries":[]`) || !strings.Contains(w.Body.String(), `"serverLog":true`) {
+		t.Errorf("network mode /api/logs: %d %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(out.String(), "refused") {
+		t.Errorf("the detail should be in the server's own log: %s", out.String())
+	}
+
+	local := New(Config{
+		Port: testPort, Token: testToken, Static: fstest.MapFS{},
+		Log: slog.New(logs.Handler(slog.NewTextHandler(io.Discard, nil))), Logs: logs,
+	})
+	do(t, local, req{method: http.MethodPost, path: "/api/connect", body: connectBody(addr)})
+	if w := do(t, local, req{path: "/api/logs?after=0"}); !strings.Contains(strings.ToLower(w.Body.String()), "refused") {
+		t.Errorf("local mode keeps the log: %s", w.Body.String())
+	}
 }
 
 // In network mode a failed connect says only that it failed: the detail
@@ -90,7 +125,7 @@ func TestNetworkAllowedServers(t *testing.T) {
 	}
 	// Allowed (any case, the default port written or not): past the
 	// allowlist, so the connect itself is tried (and fails here).
-	for _, allowed := range []string{"VC1.example.com", "vc1.example.com:443", "10.0.0.9:8443"} {
+	for _, allowed := range []string{"VC1.example.com", "vc1.example.com:443", "vc1.example.com:0443", "10.0.0.9:8443", "10.0.0.9:08443"} {
 		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 		_, err := host{n.s}.Connect(ctx, edition.Credentials{Server: allowed, Username: "ro", Password: "pw"})
 		cancel()

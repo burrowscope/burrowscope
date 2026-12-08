@@ -244,7 +244,7 @@ func (col *collector) listDatastore(ctx context.Context, ds dsBrowse) ([]invento
 			f := inventory.DatastoreFile{
 				Datastore: ds.name, Path: rel, Type: typ, SizeBytes: fi.FileSize, Modified: derefTime(fi.Modification),
 			}
-			if ds.orphanCheckable() && !col.inUse(ds.name, rel) {
+			if ds.orphanCheckable() && !libraryItem(rel) && !col.inUse(ds.name, rel) {
 				f.Orphan = orphanReason(typ)
 			}
 			out = append(out, f)
@@ -254,17 +254,16 @@ func (col *collector) listDatastore(ctx context.Context, ds dsBrowse) ([]invento
 }
 
 // inUse reports whether a VM claims the file at rel on datastore ds: by
-// its path, or by a folder of a VM whose files are unknown.
+// its path, or by the folder of a VM whose files are unknown.
 func (col *collector) inUse(ds, rel string) bool {
-	if col.referenced["["+ds+"] "+rel] {
-		return true
-	}
-	for dir := path.Dir(rel); dir != "." && dir != "/"; dir = path.Dir(dir) {
-		if col.ownedDirs["["+ds+"] "+dir] {
-			return true
-		}
-	}
-	return false
+	return col.referenced["["+ds+"] "+rel] || col.ownedDirs["["+ds+"] "+path.Dir(rel)]
+}
+
+// libraryItem reports whether rel is in a content library's folder
+// (contentlib-<id>/<item>/...). Library items belong to the library, not
+// to a VM, so they are never orphans.
+func libraryItem(rel string) bool {
+	return strings.HasPrefix(rel, "contentlib-")
 }
 
 // hiddenDir skips vSphere's own housekeeping folders (.vSphere-HA,

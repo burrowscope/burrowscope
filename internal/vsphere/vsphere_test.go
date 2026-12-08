@@ -138,8 +138,11 @@ func TestCollectFilesAndOrphans(t *testing.T) {
 		"lost-vm/lost-vm.vmx":     "VM not in inventory",
 		"lost-vm/vmware.log":      "", // listed, but logs are never called orphans
 		"iso/tools.iso":           "",
-		".vSphere-HA/fdm.vmdk":    "-", // housekeeping folder: not listed at all
-		"stray/stray-flat.vmdk":   "-", // extent: counted in its descriptor
+		// Content library items belong to the library, not to a VM.
+		"contentlib-5c1f/0a9e/disk-0.vmdk": "",
+		"contentlib-5c1f/0a9e/item.ovf":    "",
+		".vSphere-HA/fdm.vmdk":             "-", // housekeeping folder: not listed at all
+		"stray/stray-flat.vmdk":            "-", // extent: counted in its descriptor
 	}
 	for rel := range plant {
 		p := filepath.Join(ds.URL, filepath.FromSlash(rel))

@@ -23,6 +23,14 @@ const maxLogPage = 1000
 var quietPaths = map[string]bool{"/api/logs": true, "/api/ping": true}
 
 func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
+	// A network service's log holds what writeConnectError keeps from
+	// users ("connection refused" for any address typed), other users'
+	// addresses and vCenter usernames: it stays in the service's own log
+	// (stdout, the journal, service.log), and serverLog tells the page so.
+	if s.logins != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"entries": []any{}, "last": 0, "serverLog": true})
+		return
+	}
 	if s.logs == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"entries": []any{}, "last": 0})
 		return

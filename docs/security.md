@@ -176,7 +176,8 @@ what it defends against and how.
   - Anyone signed in can make the server connect out, so it shouldn't
     become a network scanner. A failed connect answers only "Could not
     connect or sign in" (the detail, such as "connection refused" or a TLS
-    error, goes to the server's log); a timeout, a cancel and the
+    error, goes to the server's own log: stdout, the journal or
+    `service.log`); a timeout, a cancel and the
     certificate to pin still show. With `edition.NetworkConfig.Servers`
     (Pro's `-vcenters`) only those servers can be connected, by the
     connect form and by an extension's `Host.Connect` alike (403 for any
@@ -188,6 +189,10 @@ what it defends against and how.
     the time a connect takes (refused at once, or timing out) and the
     certificate prompt can still hint at what listens where: the allowlist
     is what closes that.
+  - The browser's live log view is off: `/api/logs` answers an empty list
+    and `serverLog: true`, and the page says the log is in the service
+    log. The log holds that connect detail, other users' addresses and
+    their vCenter usernames, which no signed-in user should read.
   - Scan-file uploads hold one of two slots while they are read; the
     server's 5-minute read timeout ends a slow one.
 - `edition.KeepAliver` can keep the Windows app from its idle quit; only the

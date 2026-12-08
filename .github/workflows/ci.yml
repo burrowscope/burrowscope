@@ -55,6 +55,16 @@ jobs:
           curl -fsS -H "Authorization: Bearer $token" http://127.0.0.1:7600/api/state
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:7600/api/state)" = 401
           docker rm -f bs
+      # The Arm image is cross-compiled (no emulation): check it is an
+      # arm64 image holding an aarch64 binary, which costs seconds.
+      - name: The Arm image builds for arm64
+        run: |
+          docker build --platform linux/arm64 -t burrowscope:arm64-check .
+          test "$(docker image inspect -f '{{.Architecture}}' burrowscope:arm64-check)" = arm64
+          id=$(docker create --platform linux/arm64 burrowscope:arm64-check)
+          docker cp "$id":/burrowscope "$RUNNER_TEMP/bs-arm64"
+          docker rm "$id"
+          file "$RUNNER_TEMP/bs-arm64" | grep -q 'ARM aarch64'
 
   e2e:
     name: Browser end-to-end

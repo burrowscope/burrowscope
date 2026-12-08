@@ -178,6 +178,10 @@ type Snapshot struct {
 	PowerState  string    `json:"powerState"`
 	Current     bool      `json:"current"`
 	Parent      string    `json:"parent"`
+	// Memory is whether the snapshot saved the VM's memory, from its file
+	// layout; nil when unknown (no layout, or a scan taken before it was
+	// recorded).
+	Memory *bool `json:"memory,omitempty"`
 }
 
 // MediaDevice is a CD/DVD drive or USB device attached to a VM.

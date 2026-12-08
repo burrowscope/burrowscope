@@ -426,6 +426,53 @@ test('the top bar: Export menu downloads, the More menu works by keyboard', asyn
   assert.equal(await page.getAttribute('.topbar .more-btn', 'aria-expanded'), 'false');
 });
 
+test('the skip link moves focus to the content and keeps the view', async () => {
+  await page.evaluate(() => { location.hash = '#/view/vms'; });
+  await page.waitForSelector('.view-head h1:has-text("Virtual machines")');
+  await page.focus('.skip-link');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.activeElement?.id === 'main');
+  assert.ok(page.url().endsWith('#/view/vms'), page.url());
+  assert.ok(await page.isVisible('.view-head h1:has-text("Virtual machines")'), 'still on the view');
+});
+
+test('a cluster picked on the dashboard is forgotten when another scan opens', async () => {
+  await page.click('.nav-home');
+  await page.waitForSelector('text=Needs attention');
+  await page.click('.chip:has-text("Prod-A")');
+  assert.equal(await page.locator('.gauge').count(), 3);
+  await page.click('.topbar .more-btn');
+  await page.click('.menu .mi:has-text("Close scan")');
+  await page.click('dialog.confirm[open] .confirm-ok');
+  await page.click('text=Explore with demo data');
+  await page.waitForSelector('text=Needs attention');
+  assert.equal(await page.locator('.gauge').count(), 9, 'every cluster shown again');
+});
+
+test('a view that fails to load says so; one gone with its scan goes back to Connect', async () => {
+  await page.route('**/api/views/hosts', (r) => r.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"boom"}' }));
+  await page.evaluate(() => { location.hash = '#/view/hosts'; });
+  await page.waitForSelector('.main >> text=boom');
+  assert.equal(await page.locator('.main .loading').count(), 0, 'no spinner left behind');
+  await page.unroute('**/api/views/hosts');
+
+  // Another user closes the scan (network mode); this page then opens a view.
+  const auth = { Authorization: 'Bearer ' + (await token()) };
+  assert.equal(await page.evaluate(async (h) => (await fetch('/api/disconnect', { method: 'POST', headers: h })).status, auth), 200);
+  await page.click('.nav-home');
+  await page.waitForSelector('text=Needs attention');
+  await page.evaluate(() => { location.hash = '#/view/hosts'; });
+  await page.waitForSelector('text=Connect to vCenter or ESXi');
+  // Chrome logs both refused requests; those are expected.
+  for (const re of [/status of 500/, /status of 409/]) {
+    const i = consoleErrors.findIndex((e) => re.test(e));
+    assert.ok(i >= 0, 'expected ' + re);
+    consoleErrors.splice(i, 1);
+  }
+  await page.click('text=Explore with demo data');
+  await page.waitForSelector('text=Needs attention');
+});
+
 test('no console errors, page errors or dialogs so far', () => {
   assert.deepEqual(consoleErrors, []);
 });

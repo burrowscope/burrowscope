@@ -459,7 +459,11 @@ func TestRunNetworkServeError(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = ln.Close()
-	ed := edition.Edition{Name: "Net", Ext: &networkExt{cfg: &edition.NetworkConfig{Listener: ln, URL: "https://x/"}}}
+	ed := edition.Edition{Name: "Net", Ext: &networkExt{cfg: &edition.NetworkConfig{
+		Listener: ln, URL: "https://x/",
+		Authenticate: func(context.Context, string, string) error { return errors.New("no") },
+		Stamp:        func(string) (string, bool) { return "", false },
+	}}}
 	err = run(t.Context(), ed, nil, io.Discard, io.Discard, true)
 	if err == nil || !errors.Is(err, net.ErrClosed) {
 		t.Errorf("serve on a closed listener: %v", err)
@@ -482,6 +486,33 @@ func TestRunNetworkBadServers(t *testing.T) {
 	err = run(ctx, ed, nil, io.Discard, io.Discard, true)
 	if err == nil || !strings.Contains(err.Error(), "https://vc2") {
 		t.Errorf("bad server in the allowlist: %v", err)
+	}
+}
+
+// Without Authenticate or Stamp network mode would panic at the first
+// sign-in; it refuses to start instead.
+func TestRunNetworkNeedsAuth(t *testing.T) {
+	auth := func(context.Context, string, string) error { return errors.New("no") }
+	stamp := func(string) (string, bool) { return "", false }
+	for name, cfg := range map[string]edition.NetworkConfig{
+		"no Authenticate": {Stamp: stamp},
+		"no Stamp":        {Authenticate: auth},
+	} {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.Listener, cfg.URL = ln, "https://x/"
+		ed := edition.Edition{Name: "Net", Ext: &networkExt{cfg: &cfg}}
+		// Bounded: if it started serving instead, run would only return
+		// when stopped, with no error.
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		err = run(ctx, ed, nil, io.Discard, io.Discard, true)
+		cancel()
+		_ = ln.Close()
+		if err == nil || !strings.Contains(err.Error(), "Authenticate and Stamp") {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
 

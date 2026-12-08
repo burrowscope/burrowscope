@@ -179,6 +179,7 @@ async function openReport() {
   state.cache.clear();
   state.openGroups.clear();
   state.navQuery = '';
+  state.dashCluster = ''; // a cluster of the last scan may not be in this one
   state.route = { name: 'overview' };
   history.replaceState(null, '', location.pathname + '#/overview');
   renderApp();
@@ -744,7 +745,9 @@ function renderApp() {
   shell = { filter, filterBox, nav, main, pending, toTop };
   mount(root,
     h('div', { class: 'shell' },
-      h('a', { href: '#main', class: 'skip-link' }, 'Skip to content'),
+      // Focus only: following #main would change the hash, and routing
+      // would then drop the open view for Overview.
+      h('a', { href: '#main', class: 'skip-link', onclick: (e) => { e.preventDefault(); main.focus(); } }, 'Skip to content'),
       h('header', { class: 'topbar' },
         brand(),
         filterBox,
@@ -859,6 +862,18 @@ function renderNav() {
 function renderLogs() {
   state.openGroups.add(APP_GROUP);
   renderNav();
+  // A network service doesn't serve its log to browsers (it has other
+  // users' details); say where it is instead of waiting for lines.
+  if (mode === 'login') {
+    mount(shell.main,
+      h('div', { class: 'view-head' },
+        h('div', { class: 'stack-6' },
+          h('div', { class: 'muted small' }, APP_GROUP),
+          h('h1', {}, 'Live log'))),
+      h('section', { class: 'panel pad' },
+        h('p', { class: 'empty' }, 'This server’s log is in its service log (journalctl / service.log) on the server, not in the browser.')));
+    return;
+  }
   const levels = h('div', { class: 'seg', role: 'group', 'aria-label': 'Lowest level shown' },
     LOG_LEVELS.map((l) => h('button', {
       type: 'button', 'aria-pressed': String(l === logs.min), 'data-level': l,
@@ -1013,7 +1028,7 @@ async function onRoute() {
   if (summary) state.openGroups.add(summary.group); // reveal where the user is
   renderNav();
 
-  const filtering = !!summary || route.name === 'logs';
+  const filtering = !!summary || (route.name === 'logs' && mode !== 'login');
   shell.filter.disabled = !filtering;
   shell.filter.placeholder = route.name === 'logs' ? 'Filter log lines…'
     : filtering ? 'Filter rows in this view — VM, host, datastore, IP…' : 'Open a view to filter its rows';
@@ -1032,7 +1047,23 @@ async function onRoute() {
     try {
       view = await api.view(route.id);
     } catch (err) {
-      return handleError(err);
+      if (state.route !== route) return;
+      // 409: the scan is gone (in network mode, another user closed it);
+      // checked the way watchPending does, then back to Connect.
+      if (err.status === 409) {
+        try {
+          const info = await api.state();
+          if (!info.loaded) {
+            state.info = info;
+            return renderConnect();
+          }
+        } catch (e) {
+          return handleError(e);
+        }
+      }
+      if (err instanceof AuthError) return handleError(err);
+      mount(shell.main, h('h1', {}, summary.label), h('p', { class: 'empty', role: 'alert' }, 'Could not load this view: ' + (err.message || String(err))));
+      return;
     }
     // Precompute lowercase search text per row once per view.
     view.search = view.rows.map((r) => r.cells.map((c) => c.t).join('\u0001').toLowerCase());
@@ -1137,7 +1168,9 @@ function heatCell(value, what, host) {
 }
 
 function renderCapacity(box, ov) {
-  const pick = state.dashCluster || '';
+  // A pick that isn't a cluster here would empty the panel, with no chip
+  // to clear it when there is only one cluster.
+  const pick = (ov.clusters || []).some((c) => c.name === state.dashCluster) ? state.dashCluster : '';
   const clusters = (ov.clusters || []).filter((c) => !pick || c.name === pick);
   const hosts = (ov.dashboard.hostLoad || []).filter((hl) => !pick || hl.cluster === pick);
   const chips = ['', ...(ov.clusters || []).map((c) => c.name)].map((name) => h('button', {

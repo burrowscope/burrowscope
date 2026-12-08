@@ -74,16 +74,11 @@ func (col *collector) vm(m *mo.VirtualMachine) inventory.VM {
 	if cfg == nil {
 		// Inaccessible or orphaned VMs have no config, but their files are
 		// still theirs: claim the VMX from the summary and, as the disks
-		// are unknown, its whole folder.
+		// are unknown, its folder.
 		if p := m.Summary.Config.VmPathName; p != "" {
 			vm.VMXPath, vm.Datastore = p, dsFromPath(p)
 			col.referenced[p] = true
-			// A VMX in the datastore root would claim the whole datastore.
-			if i := strings.Index(p, "] "); i > 0 {
-				if dir := path.Dir(p[i+2:]); dir != "." && dir != "/" {
-					col.ownedDirs[p[:i+2]+dir] = true
-				}
-			}
+			col.claimDir(p)
 		}
 		return vm
 	}
@@ -112,7 +107,27 @@ func (col *collector) vm(m *mo.VirtualMachine) inventory.VM {
 	for _, d := range vm.Disks {
 		col.referenced[d.FileName] = true
 	}
+	if m.LayoutEx == nil {
+		// Without the layout only each disk's top file is known; its
+		// snapshot parents sit beside it or the VMX, so claim those folders.
+		col.claimDir(vm.VMXPath)
+		for _, d := range vm.Disks {
+			col.claimDir(d.FileName)
+		}
+	}
 	return vm
+}
+
+// claimDir marks the folder of "[ds] dir/file" as owned, so no file
+// directly in it is called an orphan. Folders below it are not claimed:
+// a VMX in a shared folder must not hide other VMs' leftovers. A file in
+// the datastore root would claim the whole datastore, so it claims nothing.
+func (col *collector) claimDir(p string) {
+	if i := strings.Index(p, "] "); i > 0 {
+		if dir := path.Dir(p[i+2:]); dir != "." && dir != "/" {
+			col.ownedDirs[p[:i+2]+dir] = true
+		}
+	}
 }
 
 func (col *collector) devices(vm *inventory.VM, devs []types.BaseVirtualDevice, guest *types.GuestInfo) {
@@ -354,9 +369,11 @@ func snapshots(info *types.VirtualMachineSnapshotInfo, layout *types.VirtualMach
 				for k := range after {
 					s.SizeBytes += size[k]
 				}
-				if l.MemoryKey >= 0 {
+				memory := l.MemoryKey >= 0
+				if memory {
 					s.SizeBytes += size[l.MemoryKey]
 				}
+				s.Memory = &memory
 			}
 			out = append(out, s)
 			walk(t.ChildSnapshotList, t.Name, depth+1)

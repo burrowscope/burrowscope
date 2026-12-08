@@ -169,13 +169,15 @@ type NetworkConfig struct {
 	// Hosts are the Host header values the server answers, e.g.
 	// "bs.example.com:8443" (with the port unless it is 443).
 	Hosts []string
-	// Authenticate checks a username and password; nil means signed in.
-	// It should take about as long for an unknown user as a known one.
+	// Authenticate checks a username and password; nil error means signed
+	// in. Required. It should take about as long for an unknown user as a
+	// known one.
 	Authenticate func(ctx context.Context, username, password string) error
 	// Stamp identifies the current state of username's account (e.g. a
 	// digest of its password hash), ok false when there is no such account.
 	// A session ends at its next request once its account's stamp changes
 	// or the account is gone, so a password change or removal signs it out.
+	// Required.
 	Stamp func(username string) (stamp string, ok bool)
 	// SelfSigned says the certificate is self-signed: no HSTS then, so a
 	// renewed certificate can still be accepted in the browser.

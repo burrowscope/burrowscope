@@ -28,6 +28,7 @@ type index struct {
 	pgsBySw   map[string][]*inventory.DVPortGroup
 	dsByCl    map[string][]*inventory.Datastore // datastores mounted on any host of the cluster
 	fs        []Finding                         // memoized by findings()
+	tot       map[string]clusterTotals          // memoized by totals()
 }
 
 func newIndex(inv *inventory.Inventory, now time.Time) *index {
@@ -43,6 +44,7 @@ func newIndex(inv *inventory.Inventory, now time.Time) *index {
 		filesByDS: map[string][]*inventory.DatastoreFile{},
 		pgsBySw:   map[string][]*inventory.DVPortGroup{},
 		dsByCl:    map[string][]*inventory.Datastore{},
+		tot:       map[string]clusterTotals{},
 	}
 	for i := range inv.Hosts {
 		h := &inv.Hosts[i]
@@ -265,10 +267,21 @@ func connectedCell(b bool) Cell {
 func vmPartitionsSection(vm *inventory.VM) Section {
 	s := Section{Title: "Guest partitions", Columns: []string{"Path", "Capacity", "Free", "Free %"}, Empty: "Not reported (VMware Tools not running?)"}
 	for _, p := range vm.Partitions {
-		free := pct(float64(p.FreeBytes), float64(p.CapacityBytes))
-		s.Rows = append(s.Rows, []Cell{txt(p.Path), bytesCell(p.CapacityBytes), bytesCell(p.FreeBytes), pctCell(free, freeTone(free, 5, 10))})
+		s.Rows = append(s.Rows, []Cell{txt(p.Path), bytesCell(p.CapacityBytes), bytesCell(p.FreeBytes), freePctCell(p.FreeBytes, p.CapacityBytes, 5, 10)})
 	}
 	return s
+}
+
+// freePctCell is free space as a percentage of capacity, toned against
+// the crit and warn thresholds. With no capacity reported (an inaccessible
+// datastore, a partition the guest doesn't size) free space is unknown,
+// not 0%, as findings and the overview also treat it.
+func freePctCell(free, capacity int64, crit, warn float64) Cell {
+	if capacity <= 0 {
+		return toned("Unknown", ToneMuted)
+	}
+	p := pct(float64(free), float64(capacity))
+	return pctCell(p, freeTone(p, crit, warn))
 }
 
 func freeTone(free, crit, warn float64) Tone {

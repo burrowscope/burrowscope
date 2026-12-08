@@ -225,6 +225,11 @@ func serveNetwork(ctx context.Context, ed edition.Edition, opts options, n *edit
 	if err := server.CheckServers(n.Servers); err != nil {
 		return fmt.Errorf("allowed vCenters: %w", err)
 	}
+	// Sign-in calls both unconditionally: without them the first sign-in
+	// would panic rather than the service refusing to start.
+	if n.Authenticate == nil || n.Stamp == nil {
+		return errors.New("network mode needs Authenticate and Stamp")
+	}
 	app := server.New(server.Config{Static: web.Static(), Log: log, Logs: logs, Edition: ed, Network: n})
 	if opts.demo {
 		app.LoadDemo()

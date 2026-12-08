@@ -569,7 +569,12 @@ func serverKey(server string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return net.JoinHostPort(strings.ToLower(u.Hostname()), cmp.Or(u.Port(), "443")), nil
+	// The port as a number, so "0443" is 443 too.
+	port, err := strconv.Atoi(cmp.Or(u.Port(), "443"))
+	if err != nil {
+		return "", err
+	}
+	return net.JoinHostPort(strings.ToLower(u.Hostname()), strconv.Itoa(port)), nil
 }
 
 // CheckServers checks a network-mode allowlist (edition.NetworkConfig.Servers).

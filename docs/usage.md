@@ -139,6 +139,10 @@ the terminal. Raise the level (Info, Warn, Error) to see less, use the top
 bar to filter lines, and **Pause** to stop it scrolling. The last 5,000
 lines are kept, in memory only.
 
+On a network service (Pro) the live log is not shown in the browser: it
+holds other users' details. It is in the service's own log
+(`journalctl` or `service.log`) on the server.
+
 ## Help & feedback
 
 **BurrowScope › Help & feedback** is how to reach us. **Email support**
@@ -211,7 +215,9 @@ Findings are grouped on the Overview and listed one by one under
 | Info only | E1000 NICs, VM hardware 4+ versions behind, orphaned files | |
 
 Datastores and guest partitions that report no capacity (e.g. an
-inaccessible datastore) are not judged on free space.
+inaccessible datastore) are not judged on free space; their free % shows
+as *Unknown*. The Overview's datastore tile counts inaccessible datastores
+apart from healthy ones, whatever capacity they last reported.
 
 ## Orphaned files
 
@@ -225,8 +231,12 @@ scan or export taken before then has these two views as "not collected".
 A virtual disk, snapshot delta or `.vmx` counts as orphaned when no VM or
 template in this vCenter uses it. BurrowScope compares every file on the
 datastore against each VM's full file layout. For an inaccessible or
-orphaned VM, whose layout vCenter cannot read, nothing in its folder is
-flagged. Check before deleting:
+orphaned VM, whose layout vCenter cannot read, nothing directly in its
+folder is flagged (subfolders still are). A VM whose layout the scan
+account cannot read is treated the same way for the folders of its `.vmx`
+and disks. Content library folders (`contentlib-…`) are listed but not
+checked: their items belong to the library, not to a VM. Check before
+deleting:
 
 - Another vCenter, or a standalone ESXi host, may use the same datastore.
 - A VM being created or migrated at scan time can briefly look orphaned.

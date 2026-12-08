@@ -245,7 +245,8 @@ func TestVMWithoutConfig(t *testing.T) {
 	}
 
 	// Without config its files must still not be judged orphans: the
-	// summary's VMX path claims the VMX and its folder, layoutEx the rest.
+	// summary's VMX path claims the VMX and its own folder (not folders
+	// below it), layoutEx the rest.
 	col = newTestCollector()
 	m.Summary.Config.VmPathName = "[ds-ssd] lost/lost.vmx"
 	m.LayoutEx = &types.VirtualMachineFileLayoutEx{File: []types.VirtualMachineFileLayoutExFileInfo{{Name: "[ds-other] lost/lost_1.vmdk"}}}
@@ -257,7 +258,7 @@ func TestVMWithoutConfig(t *testing.T) {
 		ds, rel string
 		used    bool
 	}{
-		{"ds-ssd", "lost/lost.vmx", true}, {"ds-ssd", "lost/lost.vmdk", true}, {"ds-ssd", "lost/sub/x.vmdk", true},
+		{"ds-ssd", "lost/lost.vmx", true}, {"ds-ssd", "lost/lost.vmdk", true}, {"ds-ssd", "lost/sub/x.vmdk", false},
 		{"ds-other", "lost/lost_1.vmdk", true}, {"ds-other", "lost/lost.vmdk", false},
 		{"ds-ssd", "lostx/lostx.vmdk", false}, {"ds-ssd", "stray.vmdk", false},
 	} {
@@ -271,6 +272,49 @@ func TestVMWithoutConfig(t *testing.T) {
 	col.vm(m)
 	if !col.inUse("ds-ssd", "lost.vmx") || col.inUse("ds-ssd", "stray.vmdk") {
 		t.Errorf("root VMX: owned dirs %v", col.ownedDirs)
+	}
+	// A VMX in a shared folder must not hide orphans in its subfolders.
+	col = newTestCollector()
+	m.Summary.Config.VmPathName = "[ds-ssd] vms/lost.vmx"
+	col.vm(m)
+	if !col.inUse("ds-ssd", "vms/lost.vmdk") || col.inUse("ds-ssd", "vms/old-vm/old-vm.vmdk") {
+		t.Errorf("shared folder: owned dirs %v", col.ownedDirs)
+	}
+}
+
+// Without layoutEx (no permission, old host) only each disk's top file is
+// known, so a snapshot's parent disks would look orphaned: the folders of
+// the VMX and of each disk are claimed instead. With layoutEx, none are.
+func TestVMWithoutLayoutClaimsItsFolders(t *testing.T) {
+	disk := &types.VirtualDisk{CapacityInBytes: 1}
+	disk.Backing = &types.VirtualDiskFlatVer2BackingInfo{VirtualDeviceFileBackingInfo: types.VirtualDeviceFileBackingInfo{FileName: "[ds-ssd] web/web-000001.vmdk"}}
+	data := &types.VirtualDisk{CapacityInBytes: 1}
+	data.Backing = &types.VirtualDiskFlatVer2BackingInfo{VirtualDeviceFileBackingInfo: types.VirtualDeviceFileBackingInfo{FileName: "[ds-data] web/web_1-000001.vmdk"}}
+	m := &mo.VirtualMachine{
+		ManagedEntity: mo.ManagedEntity{ExtensibleManagedObject: mo.ExtensibleManagedObject{Self: ref("VirtualMachine", "vm-7")}, Name: "web"},
+		Config: &types.VirtualMachineConfigInfo{
+			Files:    types.VirtualMachineFileInfo{VmPathName: "[ds-ssd] web/web.vmx"},
+			Hardware: types.VirtualHardware{Device: []types.BaseVirtualDevice{disk, data}},
+		},
+	}
+	col := newTestCollector()
+	col.vm(m)
+	for _, f := range []struct {
+		ds, rel string
+		used    bool
+	}{
+		{"ds-ssd", "web/web.vmdk", true}, {"ds-data", "web/web_1.vmdk", true},
+		{"ds-ssd", "web/old/old.vmdk", false}, {"ds-ssd", "other/other.vmdk", false},
+	} {
+		if got := col.inUse(f.ds, f.rel); got != f.used {
+			t.Errorf("without layout: inUse(%s, %s) = %v, want %v", f.ds, f.rel, got, f.used)
+		}
+	}
+	col = newTestCollector()
+	m.LayoutEx = &types.VirtualMachineFileLayoutEx{}
+	col.vm(m)
+	if len(col.ownedDirs) != 0 {
+		t.Errorf("with layout: owned dirs %v", col.ownedDirs)
 	}
 }
 
@@ -353,11 +397,12 @@ func TestSnapshots(t *testing.T) {
 		}},
 	}
 	got := snapshots(info, layout)
+	yes, no := true, false // memory saved per the layout; unknown without one
 	want := []inventory.Snapshot{
 		// State + memory + delta 3, written after it; never the base disk.
-		{Name: "before-upgrade", Description: "pre", Created: created.UTC(), Quiesced: true, PowerState: "poweredOn", SizeBytes: 100 + 1000 + 300},
+		{Name: "before-upgrade", Description: "pre", Created: created.UTC(), Quiesced: true, PowerState: "poweredOn", SizeBytes: 100 + 1000 + 300, Memory: &yes},
 		// State + the live delta 4, as it is current.
-		{Name: "after-upgrade", Created: created.UTC(), PowerState: "poweredOff", Parent: "before-upgrade", Current: true, SizeBytes: 200 + 400},
+		{Name: "after-upgrade", Created: created.UTC(), PowerState: "poweredOff", Parent: "before-upgrade", Current: true, SizeBytes: 200 + 400, Memory: &no},
 		{Name: "no-layout", Created: created.UTC(), Parent: "before-upgrade"},
 	}
 	if !reflect.DeepEqual(got, want) {

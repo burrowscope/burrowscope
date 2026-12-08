@@ -44,8 +44,8 @@ type collector struct {
 	// layoutEx plus config, so unreferenced files can be called orphans.
 	referenced map[string]bool
 	// ownedDirs holds "[ds] folder" of VMs with no config (inaccessible or
-	// orphaned): their disks are unknown, so nothing in the folder is
-	// called an orphan.
+	// orphaned) or no layoutEx: their files are not all known, so nothing
+	// directly in the folder is called an orphan.
 	ownedDirs map[string]bool
 }
 

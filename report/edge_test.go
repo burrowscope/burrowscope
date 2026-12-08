@@ -292,7 +292,8 @@ func TestZeroCapacityIsNotFull(t *testing.T) {
 			t.Errorf("datastore KPI: %q", k.Sub)
 		}
 		for _, p := range k.Parts {
-			if p.Tone == report.ToneCrit || p.Tone == report.ToneWarn {
+			// "dead" is inaccessible, critical as in findings; but not full.
+			if p.Label != "inaccessible" && (p.Tone == report.ToneCrit || p.Tone == report.ToneWarn) {
 				t.Errorf("datastore KPI part %+v", p)
 			}
 		}
@@ -371,6 +372,101 @@ func TestTemplatesAreNotCountedAsVMs(t *testing.T) {
 	for _, row := range src.Rows {
 		if row.Cells[0].Text == "VMs / hosts / datastores" && row.Cells[1].Text != "1 / 1 / 0" {
 			t.Errorf("source: %q", row.Cells[1].Text)
+		}
+	}
+}
+
+// A datastore or partition with no reported capacity has an unknown free
+// space, as findings and the overview treat it: not a red 0% free, and not
+// provisioned beyond its capacity.
+func TestZeroCapacityShowsUnknownFree(t *testing.T) {
+	inv := &inventory.Inventory{
+		Clusters: []inventory.Cluster{{Name: "c1"}},
+		Hosts:    []inventory.Host{{Name: "h1", Cluster: "c1"}},
+		VMs: []inventory.VM{{Name: "vm1", Host: "h1", PowerState: "poweredOn",
+			Partitions: []inventory.Partition{{Path: "/mnt"}}}},
+		Datastores: []inventory.Datastore{{Name: "dead", UncommittedBytes: 10 * gib, Hosts: []string{"h1"}}},
+	}
+	r := report.Build(inv, now)
+	unknown := func(name string, c report.Cell) {
+		t.Helper()
+		if c.Tone == report.ToneCrit || c.Tone == report.ToneWarn || strings.Contains(c.Text, "%") {
+			t.Errorf("%s: %q/%q, want unknown", name, c.Text, c.Tone)
+		}
+	}
+	unknown("datastores Free %", cellIn(t, r, "datastores", 0, 4))
+	unknown("datastores Provisioned", cellIn(t, r, "datastores", 0, 5))
+	unknown("partitions Free %", cellIn(t, r, "partitions", 0, 4))
+	sections := func(view string) []report.Section {
+		d, _ := r.RowDetail(view, 0)
+		return d
+	}
+	for _, s := range append(sections("clusters"), sections("vms")...) {
+		if s.Title == "Datastores" || s.Title == "Guest partitions" {
+			unknown(s.Title+" detail", s.Rows[0][len(s.Columns)-1])
+		}
+	}
+	for _, s := range sections("datastores") {
+		for _, f := range s.Fields {
+			if (f.Label == "Free" || f.Label == "Provisioned") && strings.Contains(f.Value, "%") {
+				t.Errorf("datastore detail %s = %q", f.Label, f.Value)
+			}
+		}
+	}
+}
+
+// An inaccessible datastore is critical in findings, so the overview must
+// not count it as healthy even if it still reports a capacity.
+func TestInaccessibleDatastoreIsNotHealthy(t *testing.T) {
+	inv := &inventory.Inventory{Datastores: []inventory.Datastore{
+		{Name: "down", CapacityBytes: 100 * gib, FreeBytes: 50 * gib},
+		{Name: "up", CapacityBytes: 100 * gib, FreeBytes: 50 * gib, Accessible: true},
+	}}
+	r := report.Build(inv, now)
+	for _, k := range r.Overview.KPIs {
+		if k.View != "datastores" {
+			continue
+		}
+		want := []report.Part{{Label: "healthy", N: 1, Tone: report.ToneOK}, {Label: "inaccessible", N: 1, Tone: report.ToneCrit}}
+		if !slices.Equal(k.Parts, want) {
+			t.Errorf("datastore KPI parts %+v, want %+v", k.Parts, want)
+		}
+		return
+	}
+	t.Error("no datastore KPI")
+}
+
+// The datastore view's VM count leaves templates out, as every other count does.
+func TestDatastoreVMCountSkipsTemplates(t *testing.T) {
+	inv := &inventory.Inventory{
+		VMs: []inventory.VM{
+			{Name: "vm1", Datastore: "ds1"},
+			{Name: "tpl", Datastore: "ds1", Template: true},
+		},
+		Datastores: []inventory.Datastore{{Name: "ds1"}},
+	}
+	if c := cellIn(t, report.Build(inv, now), "datastores", 0, 7); c.Text != "1" {
+		t.Errorf("datastore VMs = %q, want 1", c.Text)
+	}
+}
+
+// "Memory included" comes from the collector when it knows; older scans
+// without it fall back to the snapshot's power state.
+func TestSnapshotMemoryIncluded(t *testing.T) {
+	yes, no := true, false
+	inv := &inventory.Inventory{VMs: []inventory.VM{{Name: "vm1", Snapshots: []inventory.Snapshot{
+		{Name: "on-no-memory", PowerState: "poweredOn", Memory: &no},
+		{Name: "on-memory", PowerState: "poweredOn", Memory: &yes},
+		{Name: "old-scan-on", PowerState: "poweredOn"},
+		{Name: "old-scan-off", PowerState: "poweredOff"},
+	}}}}
+	r := report.Build(inv, now)
+	for i, want := range []string{"No", "Yes", "Yes", "No"} {
+		d, _ := r.RowDetail("snapshots", i)
+		for _, f := range d[0].Fields {
+			if f.Label == "Memory included" && f.Value != want {
+				t.Errorf("snapshot %d: memory included %q, want %q", i, f.Value, want)
+			}
 		}
 	}
 }

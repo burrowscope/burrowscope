@@ -3,7 +3,11 @@
 
 package inventory
 
-import "testing"
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
 
 func TestPoweredOn(t *testing.T) {
 	for state, want := range map[string]bool{"poweredOn": true, "poweredOff": false, "suspended": false, "": false} {
@@ -36,5 +40,26 @@ func TestMaskLicenseKey(t *testing.T) {
 		if got := MaskLicenseKey(key); got != want {
 			t.Errorf("%q: %q, want %q", key, got, want)
 		}
+	}
+}
+
+// Snapshot.Memory was added without a schema bump: a scan saved before it
+// still loads and checks, with the field unknown (nil), and an unknown
+// value is not written out.
+func TestSnapshotMemoryIsOptional(t *testing.T) {
+	old := `{"schemaVersion":1,"vms":[{"name":"vm1","snapshots":[{"name":"s1","powerState":"poweredOn"}]}]}`
+	var inv Inventory
+	if err := json.Unmarshal([]byte(old), &inv); err != nil {
+		t.Fatal(err)
+	}
+	if err := inv.Check(); err != nil {
+		t.Fatalf("older scan: %v", err)
+	}
+	if m := inv.VMs[0].Snapshots[0].Memory; m != nil {
+		t.Errorf("memory = %v, want unknown", *m)
+	}
+	out, err := json.Marshal(inv.VMs[0].Snapshots[0])
+	if err != nil || strings.Contains(string(out), "memory") {
+		t.Errorf("unknown memory written: %s %v", out, err)
 	}
 }

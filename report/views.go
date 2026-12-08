@@ -257,7 +257,13 @@ type clusterTotals struct {
 	datastores         []*inventory.Datastore
 }
 
+// totals sums a cluster's hosts, VMs and datastores. It is memoized by
+// name: several views and the overview ask for every cluster, and
+// clusters can share a name, so recounting would be clusters × hosts.
 func (ix *index) totals(cluster string) clusterTotals {
+	if t, ok := ix.tot[cluster]; ok {
+		return t
+	}
 	var t clusterTotals
 	hostSet := map[string]bool{}
 	for _, h := range ix.hostsByCl[cluster] {
@@ -286,6 +292,7 @@ func (ix *index) totals(cluster string) clusterTotals {
 		t.dsUsed += ds.CapacityBytes - ds.FreeBytes
 		t.provisioned += ds.ProvisionedBytes()
 	}
+	ix.tot[cluster] = t
 	return t
 }
 
@@ -309,31 +316,34 @@ func (ix *index) clusterRows() []Row {
 		} else if c.DRSBehavior != "fullyAutomated" {
 			drs.Tone = ToneWarn
 		}
-		ds := Section{Title: "Datastores", Columns: []string{"Datastore", "Capacity", "Free %"}, Empty: "None"}
-		for _, d := range t.datastores {
-			free := pct(float64(d.FreeBytes), float64(d.CapacityBytes))
-			ds.Rows = append(ds.Rows, []Cell{txt(d.Name), bytesCell(d.CapacityBytes), pctCell(free, freeTone(free, 10, 15))})
+		// Built when opened: clusters can share a name, and each would
+		// list every host and datastore of that name.
+		detail := func() []Section {
+			ds := Section{Title: "Datastores", Columns: []string{"Datastore", "Capacity", "Free %"}, Empty: "None"}
+			for _, d := range t.datastores {
+				ds.Rows = append(ds.Rows, []Cell{txt(d.Name), bytesCell(d.CapacityBytes), freePctCell(d.FreeBytes, d.CapacityBytes, 10, 15)})
+			}
+			return []Section{
+				{Title: "Configuration", Fields: fields(
+					"HA", onOff(c.HAEnabled),
+					"HA admission control", onOff(c.AdmissionCtrl),
+					"DRS", drsLabel(c),
+					"EVC mode", c.EVCMode,
+					"Hosts (effective)", strconv.Itoa(c.Hosts)+" ("+strconv.Itoa(c.EffectiveHosts)+")",
+					"Managed object ID", c.MoRef,
+				)},
+				{Title: "Capacity", Fields: fields(
+					"CPU", fmtMHz(t.cpuUsed)+" of "+fmtMHz(t.cpuCap)+" used",
+					"Memory", fmtMB(t.memUsedMB)+" of "+fmtBytes(t.memBytes)+" used",
+					"Storage", fmtBytes(t.dsUsed)+" of "+fmtBytes(t.dsCap)+" used",
+					"vCPU : pCore (powered-on)", ratio(float64(t.vcpu), float64(t.cores)),
+					"vRAM : pRAM (powered-on)", ratio(float64(t.vramMB*mib), float64(t.memBytes)),
+				)},
+				hostListSection(ix.hostsByCl[c.Name]),
+				ds,
+			}
 		}
-		detail := []Section{
-			{Title: "Configuration", Fields: fields(
-				"HA", onOff(c.HAEnabled),
-				"HA admission control", onOff(c.AdmissionCtrl),
-				"DRS", drsLabel(c),
-				"EVC mode", c.EVCMode,
-				"Hosts (effective)", strconv.Itoa(c.Hosts)+" ("+strconv.Itoa(c.EffectiveHosts)+")",
-				"Managed object ID", c.MoRef,
-			)},
-			{Title: "Capacity", Fields: fields(
-				"CPU", fmtMHz(t.cpuUsed)+" of "+fmtMHz(t.cpuCap)+" used",
-				"Memory", fmtMB(t.memUsedMB)+" of "+fmtBytes(t.memBytes)+" used",
-				"Storage", fmtBytes(t.dsUsed)+" of "+fmtBytes(t.dsCap)+" used",
-				"vCPU : pCore (powered-on)", ratio(float64(t.vcpu), float64(t.cores)),
-				"vRAM : pRAM (powered-on)", ratio(float64(t.vramMB*mib), float64(t.memBytes)),
-			)},
-			hostListSection(ix.hostsByCl[c.Name]),
-			ds,
-		}
-		rows = append(rows, row(fixed(detail),
+		rows = append(rows, row(detail,
 			txt(c.Name), intCell(int64(c.Hosts)), intCell(int64(t.vms)), ha, drs, txt(evc(c.EVCMode)), vcpuRatio))
 	}
 	return rows
@@ -369,12 +379,16 @@ func (ix *index) poolRows() []Row {
 		if p.CPULimitMHz >= 0 {
 			limit.Tone = ToneWarn
 		}
-		detail := []Section{
-			{Title: "CPU", Fields: fields("Shares", p.CPUShares, "Reservation", fmtMHz(p.CPUReservationMHz), "Expandable", yesNo(p.CPUExpandable), "Limit", fmtLimitMHz(p.CPULimitMHz))},
-			{Title: "Memory", Fields: fields("Shares", p.MemShares, "Reservation", fmtMB(p.MemReservationMB), "Expandable", yesNo(p.MemExpandable), "Limit", fmtLimitMB(p.MemLimitMB))},
-			vmListSection("Virtual machines", ix.vmsByPool[p.Path], "No VMs in this pool"),
+		// Built when opened: pools can share a path, and each would list
+		// every VM of that path.
+		detail := func() []Section {
+			return []Section{
+				{Title: "CPU", Fields: fields("Shares", p.CPUShares, "Reservation", fmtMHz(p.CPUReservationMHz), "Expandable", yesNo(p.CPUExpandable), "Limit", fmtLimitMHz(p.CPULimitMHz))},
+				{Title: "Memory", Fields: fields("Shares", p.MemShares, "Reservation", fmtMB(p.MemReservationMB), "Expandable", yesNo(p.MemExpandable), "Limit", fmtLimitMB(p.MemLimitMB))},
+				vmListSection("Virtual machines", ix.vmsByPool[p.Path], "No VMs in this pool"),
+			}
 		}
-		rows = append(rows, row(fixed(detail),
+		rows = append(rows, row(detail,
 			txt(p.Path), txt(p.Cluster), txt(p.CPUShares), txt(p.MemShares), limit,
 			mbCell(p.MemReservationMB), intCell(int64(p.VMs))))
 	}
@@ -404,62 +418,82 @@ func (ix *index) partitionRows() []Row {
 	for _, vm := range ix.liveVMs() {
 		detail := func() []Section { return focus(ix.vmDetail(vm), "Guest partitions") }
 		for _, p := range vm.Partitions {
-			free := pct(float64(p.FreeBytes), float64(p.CapacityBytes))
 			rows = append(rows, row(detail,
-				txt(vm.Name), txt(p.Path), bytesCell(p.CapacityBytes), bytesCell(p.FreeBytes), pctCell(free, freeTone(free, 5, 10))))
+				txt(vm.Name), txt(p.Path), bytesCell(p.CapacityBytes), bytesCell(p.FreeBytes), freePctCell(p.FreeBytes, p.CapacityBytes, 5, 10)))
 		}
 	}
 	return rows
 }
 
 func (ix *index) datastoreRows() []Row {
+	// VMs per datastore name, templates left out as in every other count;
+	// counted once, as many datastores can share a name.
+	vms := map[string]int{}
+	for name, list := range ix.vmsByDS {
+		for _, vm := range list {
+			if !vm.Template {
+				vms[name]++
+			}
+		}
+	}
 	var rows []Row
 	for i := range ix.inv.Datastores {
 		d := &ix.inv.Datastores[i]
-		free := pct(float64(d.FreeBytes), float64(d.CapacityBytes))
 		prov := bytesCell(d.ProvisionedBytes())
-		if d.ProvisionedBytes() > d.CapacityBytes {
+		if d.CapacityBytes > 0 && d.ProvisionedBytes() > d.CapacityBytes {
 			prov.Tone = ToneWarn
 		}
-		hosts := Section{Title: "Mounted on hosts", Columns: []string{"Host", "Cluster"}, Empty: "Not mounted"}
-		for _, h := range d.Hosts {
-			cl := ""
-			if hh := ix.hosts[h]; hh != nil {
-				cl = clusterName(hh.Cluster)
-			}
-			hosts.Rows = append(hosts.Rows, []Cell{txt(h), txt(cl)})
-		}
-		files := Section{Title: "Largest files", Columns: []string{"Path", "Type", "Size"}, Empty: "File scan not available"}
-		dsFiles := slices.Clone(ix.filesByDS[d.Name])
-		slices.SortFunc(dsFiles, func(a, b *inventory.DatastoreFile) int { return cmp.Compare(b.SizeBytes, a.SizeBytes) })
-		for _, f := range dsFiles[:min(len(dsFiles), 10)] {
-			files.Rows = append(files.Rows, []Cell{txt(f.Path), txt(f.Type), bytesCell(f.SizeBytes)})
-		}
-		detail := []Section{
-			{Title: "General", Fields: fields(
-				"Type", d.Type,
-				"URL", d.URL,
-				"Accessible", yesNo(d.Accessible),
-				"Maintenance mode", d.MaintenanceMode,
-				"Extents", joinOr(d.Extents),
-				"Managed object ID", d.MoRef,
-			)},
-			{Title: "Space", Fields: fields(
-				"Capacity", fmtBytes(d.CapacityBytes),
-				"Used", fmtBytes(d.CapacityBytes-d.FreeBytes),
-				"Free", fmtBytes(d.FreeBytes)+" ("+pctString(float64(d.FreeBytes), float64(d.CapacityBytes))+")",
-				"Promised to thin disks", fmtBytes(d.UncommittedBytes),
-				"Provisioned", fmtBytes(d.ProvisionedBytes())+" ("+pctString(float64(d.ProvisionedBytes()), float64(d.CapacityBytes))+" of capacity)",
-			)},
-			hosts,
-			vmListSection("Virtual machines", ix.vmsByDS[d.Name], "No VMs on this datastore"),
-			files,
-		}
-		rows = append(rows, row(fixed(detail),
-			txt(d.Name), txt(d.Type), bytesCell(d.CapacityBytes), bytesCell(d.FreeBytes), pctCell(free, freeTone(free, 10, 15)),
-			prov, intCell(int64(len(d.Hosts))), intCell(int64(len(ix.vmsByDS[d.Name])))))
+		rows = append(rows, row(func() []Section { return ix.datastoreDetail(d) },
+			txt(d.Name), txt(d.Type), bytesCell(d.CapacityBytes), bytesCell(d.FreeBytes), freePctCell(d.FreeBytes, d.CapacityBytes, 10, 15),
+			prov, intCell(int64(len(d.Hosts))), intCell(int64(vms[d.Name]))))
 	}
 	return rows
+}
+
+// datastoreDetail is built only when a row is opened: datastores can share
+// a name, and each would list every VM and file of that name.
+func (ix *index) datastoreDetail(d *inventory.Datastore) []Section {
+	free, prov := fmtBytes(d.FreeBytes), fmtBytes(d.ProvisionedBytes())
+	if d.CapacityBytes > 0 {
+		free += " (" + pctString(float64(d.FreeBytes), float64(d.CapacityBytes)) + ")"
+		prov += " (" + pctString(float64(d.ProvisionedBytes()), float64(d.CapacityBytes)) + " of capacity)"
+	} else {
+		free = "Unknown"
+	}
+	hosts := Section{Title: "Mounted on hosts", Columns: []string{"Host", "Cluster"}, Empty: "Not mounted"}
+	for _, h := range d.Hosts {
+		cl := ""
+		if hh := ix.hosts[h]; hh != nil {
+			cl = clusterName(hh.Cluster)
+		}
+		hosts.Rows = append(hosts.Rows, []Cell{txt(h), txt(cl)})
+	}
+	files := Section{Title: "Largest files", Columns: []string{"Path", "Type", "Size"}, Empty: "File scan not available"}
+	dsFiles := slices.Clone(ix.filesByDS[d.Name])
+	slices.SortFunc(dsFiles, func(a, b *inventory.DatastoreFile) int { return cmp.Compare(b.SizeBytes, a.SizeBytes) })
+	for _, f := range dsFiles[:min(len(dsFiles), 10)] {
+		files.Rows = append(files.Rows, []Cell{txt(f.Path), txt(f.Type), bytesCell(f.SizeBytes)})
+	}
+	return []Section{
+		{Title: "General", Fields: fields(
+			"Type", d.Type,
+			"URL", d.URL,
+			"Accessible", yesNo(d.Accessible),
+			"Maintenance mode", d.MaintenanceMode,
+			"Extents", joinOr(d.Extents),
+			"Managed object ID", d.MoRef,
+		)},
+		{Title: "Space", Fields: fields(
+			"Capacity", fmtBytes(d.CapacityBytes),
+			"Used", fmtBytes(d.CapacityBytes-d.FreeBytes),
+			"Free", free,
+			"Promised to thin disks", fmtBytes(d.UncommittedBytes),
+			"Provisioned", prov,
+		)},
+		hosts,
+		vmListSection("Virtual machines", ix.vmsByDS[d.Name], "No VMs on this datastore"),
+		files,
+	}
 }
 
 func (ix *index) hbaRows() []Row {
@@ -557,21 +591,25 @@ func (ix *index) vswitchRows() []Row {
 	for i := range ix.inv.Hosts {
 		h := &ix.inv.Hosts[i]
 		for _, s := range h.VSwitches {
-			pgs := Section{Title: "Port groups", Columns: []string{"Port group", "VLAN", "Active uplinks"}, Empty: "No port groups"}
-			for _, pg := range h.PortGroups {
-				if pg.Switch == s.Name {
-					pgs.Rows = append(pgs.Rows, []Cell{txt(pg.Name), intCell(int64(pg.VLAN)), txt(joinOr(pg.ActiveUplinks))})
+			// Built when opened: scanning the host's port groups for every
+			// switch up front is switches × port groups.
+			detail := func() []Section {
+				pgs := Section{Title: "Port groups", Columns: []string{"Port group", "VLAN", "Active uplinks"}, Empty: "No port groups"}
+				for _, pg := range h.PortGroups {
+					if pg.Switch == s.Name {
+						pgs.Rows = append(pgs.Rows, []Cell{txt(pg.Name), intCell(int64(pg.VLAN)), txt(joinOr(pg.ActiveUplinks))})
+					}
+				}
+				return []Section{
+					{Title: "Switch", Fields: fields(
+						"Host", h.Name, "Ports", strconv.Itoa(s.Ports), "MTU", strconv.Itoa(s.MTU), "Uplinks", joinOr(s.Uplinks),
+						"Promiscuous mode", acceptCell(s.Promiscuous).Text, "MAC address changes", acceptCell(s.MACChanges).Text,
+						"Forged transmits", acceptCell(s.ForgedTransmits).Text,
+					)},
+					pgs,
 				}
 			}
-			detail := []Section{
-				{Title: "Switch", Fields: fields(
-					"Host", h.Name, "Ports", strconv.Itoa(s.Ports), "MTU", strconv.Itoa(s.MTU), "Uplinks", joinOr(s.Uplinks),
-					"Promiscuous mode", acceptCell(s.Promiscuous).Text, "MAC address changes", acceptCell(s.MACChanges).Text,
-					"Forged transmits", acceptCell(s.ForgedTransmits).Text,
-				)},
-				pgs,
-			}
-			rows = append(rows, row(fixed(detail), txt(h.Name), txt(s.Name), intCell(int64(s.Ports)), intCell(int64(s.MTU)), txt(joinOr(s.Uplinks)),
+			rows = append(rows, row(detail, txt(h.Name), txt(s.Name), intCell(int64(s.Ports)), intCell(int64(s.MTU)), txt(joinOr(s.Uplinks)),
 				acceptCell(s.Promiscuous), acceptCell(s.MACChanges), acceptCell(s.ForgedTransmits)))
 		}
 	}
@@ -598,11 +636,15 @@ func (ix *index) portGroupRows() []Row {
 				vlan.Tone = ToneWarn
 				vlan.Text += " (differs across hosts)"
 			}
-			detail := []Section{
-				{Title: "Port group", Fields: fields("Host", h.Name, "Switch", pg.Switch, "VLAN", strconv.Itoa(pg.VLAN), "Active uplinks", joinOr(pg.ActiveUplinks))},
-				vmListSection("Connected VMs", ix.vmsByNet[pg.Name], "No VMs on this network"),
+			// Built when opened: every host has its own port group of the
+			// same name, and each would list every VM on that network.
+			detail := func() []Section {
+				return []Section{
+					{Title: "Port group", Fields: fields("Host", h.Name, "Switch", pg.Switch, "VLAN", strconv.Itoa(pg.VLAN), "Active uplinks", joinOr(pg.ActiveUplinks))},
+					vmListSection("Connected VMs", ix.vmsByNet[pg.Name], "No VMs on this network"),
+				}
 			}
-			rows = append(rows, row(fixed(detail), txt(h.Name), txt(pg.Name), txt(pg.Switch), vlan, txt(joinOr(pg.ActiveUplinks))))
+			rows = append(rows, row(detail, txt(h.Name), txt(pg.Name), txt(pg.Switch), vlan, txt(joinOr(pg.ActiveUplinks))))
 		}
 	}
 	return rows
@@ -611,20 +653,24 @@ func (ix *index) portGroupRows() []Row {
 func (ix *index) dvSwitchRows() []Row {
 	var rows []Row
 	for _, s := range ix.inv.DVSwitches {
-		pgs := Section{Title: "Port groups", Columns: []string{"Port group", "VLAN", "Ports"}, Empty: "No port groups"}
-		for _, pg := range ix.pgsBySw[s.Name] {
-			pgs.Rows = append(pgs.Rows, []Cell{txt(pg.Name), txt(pg.VLAN), intCell(int64(pg.Ports))})
-		}
 		nioc := toned(onOff(s.NIOC), ToneOK)
 		if !s.NIOC {
 			nioc.Tone = ToneMuted
 		}
-		detail := []Section{
-			{Title: "Switch", Fields: fields("Vendor", s.Vendor, "Version", s.Version, "Member hosts", strconv.Itoa(s.Hosts),
-				"Max MTU", strconv.Itoa(s.MTU), "Uplinks per host", strconv.Itoa(s.Uplinks), "Ports", strconv.Itoa(s.Ports), "Network I/O Control", onOff(s.NIOC))},
-			pgs,
+		// Built when opened: switches can share a name, and each would
+		// list every port group of that name.
+		detail := func() []Section {
+			pgs := Section{Title: "Port groups", Columns: []string{"Port group", "VLAN", "Ports"}, Empty: "No port groups"}
+			for _, pg := range ix.pgsBySw[s.Name] {
+				pgs.Rows = append(pgs.Rows, []Cell{txt(pg.Name), txt(pg.VLAN), intCell(int64(pg.Ports))})
+			}
+			return []Section{
+				{Title: "Switch", Fields: fields("Vendor", s.Vendor, "Version", s.Version, "Member hosts", strconv.Itoa(s.Hosts),
+					"Max MTU", strconv.Itoa(s.MTU), "Uplinks per host", strconv.Itoa(s.Uplinks), "Ports", strconv.Itoa(s.Ports), "Network I/O Control", onOff(s.NIOC))},
+				pgs,
+			}
 		}
-		rows = append(rows, row(fixed(detail), txt(s.Name), txt(s.Version), intCell(int64(s.Hosts)), intCell(int64(s.MTU)), intCell(int64(s.Uplinks)), nioc, intCell(int64(s.PortGroups))))
+		rows = append(rows, row(detail, txt(s.Name), txt(s.Version), intCell(int64(s.Hosts)), intCell(int64(s.MTU)), intCell(int64(s.Uplinks)), nioc, intCell(int64(s.PortGroups))))
 	}
 	return rows
 }
@@ -632,11 +678,15 @@ func (ix *index) dvSwitchRows() []Row {
 func (ix *index) dvPortRows() []Row {
 	var rows []Row
 	for _, pg := range ix.inv.DVPortGroups {
-		detail := []Section{
-			{Title: "Port group", Fields: fields("Switch", pg.Switch, "VLAN", pg.VLAN, "Ports", strconv.Itoa(pg.Ports), "Port binding", pg.Binding, "Teaming", pg.Teaming)},
-			vmListSection("Connected VMs", ix.vmsByNet[pg.Name], "No VMs on this port group"),
+		// Built when opened: port groups can share a name, and each would
+		// list every VM on that network.
+		detail := func() []Section {
+			return []Section{
+				{Title: "Port group", Fields: fields("Switch", pg.Switch, "VLAN", pg.VLAN, "Ports", strconv.Itoa(pg.Ports), "Port binding", pg.Binding, "Teaming", pg.Teaming)},
+				vmListSection("Connected VMs", ix.vmsByNet[pg.Name], "No VMs on this port group"),
+			}
 		}
-		rows = append(rows, row(fixed(detail), txt(pg.Name), txt(pg.Switch), txt(pg.VLAN), intCell(int64(pg.Ports)), txt(pg.Binding), txt(pg.Teaming)))
+		rows = append(rows, row(detail, txt(pg.Name), txt(pg.Switch), txt(pg.VLAN), intCell(int64(pg.Ports)), txt(pg.Binding), txt(pg.Teaming)))
 	}
 	return rows
 }
@@ -685,7 +735,7 @@ func (ix *index) snapshotRows() []Row {
 		for _, sn := range vm.Snapshots {
 			snap := Section{Title: "Snapshot", Fields: fields(
 				"Name", sn.Name, "Description", sn.Description, "Created", fmtTime(sn.Created), "Parent", sn.Parent,
-				"Size", fmtBytes(sn.SizeBytes), "Quiesced", yesNo(sn.Quiesced), "Memory included", yesNo(sn.PowerState == "poweredOn"),
+				"Size", fmtBytes(sn.SizeBytes), "Quiesced", yesNo(sn.Quiesced), "Memory included", yesNo(snapshotMemory(sn)),
 				"Current (you are here)", yesNo(sn.Current),
 			)}
 			rows = append(rows, row(func() []Section { return append([]Section{snap}, detail()...) },
@@ -693,6 +743,16 @@ func (ix *index) snapshotRows() []Row {
 		}
 	}
 	return rows
+}
+
+// snapshotMemory is whether a snapshot saved the VM's memory. Scans that
+// don't record it fall back to the power state: memory can only be saved
+// from a running VM, though a running VM's snapshot may leave it out.
+func snapshotMemory(sn inventory.Snapshot) bool {
+	if sn.Memory != nil {
+		return *sn.Memory
+	}
+	return sn.PowerState == "poweredOn"
 }
 
 func (ix *index) toolsRows() []Row {
@@ -819,19 +879,23 @@ func (ix *index) overcommitRows() []Row {
 		if stoR > 1 {
 			sto.Tone, status = ToneWarn, toned("Review", ToneWarn)
 		}
-		detail := []Section{
-			{Title: "How this is calculated", Fields: fields(
-				"Powered-on vCPU", strconv.Itoa(t.vcpu),
-				"Physical cores", strconv.Itoa(t.cores),
-				"Powered-on vRAM", fmtMB(t.vramMB),
-				"Physical memory", fmtBytes(t.memBytes),
-				"Provisioned storage", fmtBytes(t.provisioned),
-				"Datastore capacity", fmtBytes(t.dsCap),
-				"Warning thresholds", "vCPU > 4 : 1, vRAM > 1.5 : 1, storage > 1 : 1",
-			)},
-			hostListSection(ix.hostsByCl[c.Name]),
+		// Built when opened: clusters can share a name, and each would
+		// list every host of that name.
+		detail := func() []Section {
+			return []Section{
+				{Title: "How this is calculated", Fields: fields(
+					"Powered-on vCPU", strconv.Itoa(t.vcpu),
+					"Physical cores", strconv.Itoa(t.cores),
+					"Powered-on vRAM", fmtMB(t.vramMB),
+					"Physical memory", fmtBytes(t.memBytes),
+					"Provisioned storage", fmtBytes(t.provisioned),
+					"Datastore capacity", fmtBytes(t.dsCap),
+					"Warning thresholds", "vCPU > 4 : 1, vRAM > 1.5 : 1, storage > 1 : 1",
+				)},
+				hostListSection(ix.hostsByCl[c.Name]),
+			}
 		}
-		rows = append(rows, row(fixed(detail), txt(c.Name), cpu, mem, sto, status))
+		rows = append(rows, row(detail, txt(c.Name), cpu, mem, sto, status))
 	}
 	return rows
 }
