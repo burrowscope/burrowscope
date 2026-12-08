@@ -544,12 +544,19 @@ test('a toast raised while a modal dialog is open shows above it and can be dism
       return t.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
     });
     assert.ok(onTop, 'the toast is above the dialog and hit-testable');
+    // When the dialog closes (as after a refused request), the toast stays
+    // on screen: it moves out with it rather than vanish.
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('dialog', { state: 'detached' });
+    assert.ok(await toast.isVisible(), 'the toast is still visible after its dialog closed');
     await toast.locator('.icon-btn').click({ timeout: 2000 });
     await toast.waitFor({ state: 'detached' });
   } finally {
     await page.unroute('**/api/state');
-    await page.keyboard.press('Escape');
-    await page.waitForSelector('dialog', { state: 'detached' });
+    if (await page.locator('dialog[open]').count()) {
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('dialog', { state: 'detached' });
+    }
   }
 });
 

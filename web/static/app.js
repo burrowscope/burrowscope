@@ -296,13 +296,27 @@ function layer() {
   return [...document.querySelectorAll('dialog')].filter((d) => d.matches(':modal')).pop() || document.body;
 }
 
+// shownToast is the toast on screen; a newer one, a dismissal or the
+// timeout ends it.
+let shownToast = null;
+
 function toast(message) {
-  document.querySelector('.toast')?.remove();
+  shownToast?.remove();
   const el = h('div', { class: 'toast', role: 'alert' },
     h('span', {}, message),
-    h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Dismiss', onclick: () => el.remove() }, icon('close')));
-  layer().append(el);
-  setTimeout(() => el.remove(), 12000);
+    h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Dismiss', onclick: () => end() }, icon('close')));
+  const end = () => {
+    el.remove();
+    if (shownToast === el) shownToast = null;
+  };
+  shownToast = el;
+  const host = layer();
+  host.append(el);
+  // A dialog often closes (and is removed) right after a refusal, taking
+  // the toast with it before its close event even fires: put the toast
+  // back on whatever is on top then, unless it has ended meanwhile.
+  if (host !== document.body) host.addEventListener('close', () => { if (shownToast === el) layer().append(el); }, { once: true });
+  setTimeout(end, 12000);
 }
 
 // busy shows a message over the page while fn runs. The page (or the
