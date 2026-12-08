@@ -189,6 +189,10 @@ type NetworkConfig struct {
 	// SessionTTL ends a session this long after sign-in; IdleTTL after this
 	// long without a request. Zero means the defaults (12 h, 1 h).
 	SessionTTL, IdleTTL time.Duration
+	// Guard, when set, wraps the API for signed-in requests (after the
+	// token check), e.g. to refuse it while the edition may no longer serve
+	// the network. Signing in and the static files are outside it.
+	Guard func(http.Handler) http.Handler
 }
 
 // Credentials sign in to a vCenter or ESXi host.

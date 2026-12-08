@@ -207,7 +207,11 @@ func (s *Server) Handler() http.Handler {
 	} else {
 		root.Handle("POST /api/session", s.originGuard(http.HandlerFunc(s.handleSession)))
 	}
-	root.Handle("/api/", s.originGuard(s.tokenGuard(api)))
+	var guarded http.Handler = api
+	if s.logins != nil && s.logins.cfg.Guard != nil {
+		guarded = s.logins.cfg.Guard(api)
+	}
+	root.Handle("/api/", s.originGuard(s.tokenGuard(guarded)))
 	// The app's static files hold no data, so they need no token; every
 	// piece of inventory comes from the guarded API.
 	root.Handle("/", getOnly(http.FileServerFS(s.static)))

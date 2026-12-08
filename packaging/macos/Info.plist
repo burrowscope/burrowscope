@@ -3,11 +3,11 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleName</key>
-	<string>BurrowScope</string>
+	<string>@NAME@</string>
 	<key>CFBundleDisplayName</key>
-	<string>BurrowScope</string>
+	<string>@NAME@</string>
 	<key>CFBundleIdentifier</key>
-	<string>io.github.brandonhon.burrowscope</string>
+	<string>@BUNDLE_ID@</string>
 	<key>CFBundleExecutable</key>
 	<string>BurrowScope</string>
 	<key>CFBundleIconFile</key>

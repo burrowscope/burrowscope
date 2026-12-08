@@ -3,10 +3,15 @@
 ## Starting
 
 Run `burrowscope`, or:
-- **Windows:** double-click `burrowscope.exe`.
-- **macOS:** open **BurrowScope.app**. The first time, right-click → **Open**,
-  because the app isn't signed.
-- **Linux:** use the desktop launcher (see `INSTALL.txt` in the tarball).
+- **Windows:** double-click `burrowscope.exe`. If SmartScreen says it
+  protected your PC (likely while a new release builds its reputation),
+  choose **More info** → **Run anyway**.
+- **macOS:** open **BurrowScope.app**. If macOS says it can't check the app
+  (a build that isn't notarized, such as your own), open **System
+  Settings** → **Privacy & Security** and choose **Open Anyway**, once.
+- **Linux:** unpack the tarball, `cd` into the folder it makes
+  (`burrowscope-linux-amd64` or `-arm64`) and run `./burrowscope`, or use
+  the desktop launcher (see `INSTALL.txt` in that folder).
 
 On macOS and Linux this opens a terminal window. On Windows no window opens:
 BurrowScope goes straight to your browser, and you stop it with **Quit** in

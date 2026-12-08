@@ -28,6 +28,7 @@ with an older Go cannot load Go 1.27 code.
 | `make mac` | `dist/burrowscope-darwin-amd64` (Intel), `-darwin-arm64` (Apple silicon), plus `burrowscope-darwin-<arch>-app.zip` (`BurrowScope.app`) |
 | `make windows` | `dist/burrowscope-windows-amd64.exe`, `-windows-arm64.exe`, with the icon embedded |
 | `make cross` | All of the above |
+| `make release-files` | Print the release file names; the website's download links are checked against them |
 | `make icons` | Redraw the app icon and regenerate the Windows resources (needs `make tools`) |
 
 `CGO_ENABLED=0` is the default, so binaries are static and every platform
@@ -60,8 +61,11 @@ Linux.
   program, which is handy while developing.
 - macOS: `BurrowScope.app` has the `.icns`, and its launcher
   (`packaging/macos/launcher.sh`) opens the real binary in Terminal, so the
-  private link and Ctrl+C still work. The app is unsigned: the first time,
-  right-click → **Open**.
+  private link and Ctrl+C still work. A local build isn't signed or
+  notarized: the first time, macOS refuses it; open **System Settings** →
+  **Privacy & Security** and choose **Open Anyway**. `Info.plist` gets a
+  numeric version (`1.2.3` from tag `v1.2.3`, else `0.0.0`), as macOS
+  requires.
 - Linux: `packaging/linux/` holds the `.desktop` file (it runs in a
   terminal) and the install steps.
 

@@ -3,7 +3,13 @@
 services:
   burrowscope:
     image: burrowscope:latest
-    build: .
+    # VERSION and COMMIT stamp the build, as `make docker` does:
+    # VERSION=$(git describe --tags --always --dirty) COMMIT=$(git rev-parse --short HEAD) docker compose build
+    build:
+      context: .
+      args:
+        VERSION: ${VERSION:-dev}
+        COMMIT: ${COMMIT:-unknown}
     ports:
       - "127.0.0.1:7600:7600" # the host's loopback only
     read_only: true

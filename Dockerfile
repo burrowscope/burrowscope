@@ -18,6 +18,14 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
       -o /out/burrowscope ./cmd/burrowscope
 
 FROM scratch
+ARG VERSION=dev
+ARG COMMIT=unknown
+LABEL org.opencontainers.image.title="BurrowScope" \
+      org.opencontainers.image.description="Read-only vSphere inventory and health, in your browser" \
+      org.opencontainers.image.source="https://github.com/burrowscope/burrowscope" \
+      org.opencontainers.image.licenses="FSL-1.1-ALv2" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${COMMIT}"
 # CA certificates so vCenters with a publicly trusted certificate verify;
 # self-signed ones are pinned in the app as usual.
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt

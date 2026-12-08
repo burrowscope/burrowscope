@@ -35,6 +35,14 @@ func attachConsole() bool {
 		// ERROR_ACCESS_DENIED: this process already has a console.
 		return errors.Is(err, syscall.ERROR_ACCESS_DENIED) || outOK || errOK
 	}
+	// Standard input too, so `user add` can ask for a password and
+	// `license install -` can read a pasted key. A GUI program started
+	// from a console gets no input handle unless it is redirected.
+	if !usable(syscall.Stdin) {
+		if in, err := os.OpenFile("CONIN$", os.O_RDWR, 0); err == nil {
+			os.Stdin = in
+		}
+	}
 	f, err := os.OpenFile("CONOUT$", os.O_RDWR, 0)
 	if err != nil {
 		return outOK || errOK

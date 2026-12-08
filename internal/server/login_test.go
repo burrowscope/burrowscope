@@ -353,3 +353,38 @@ func TestLocalModeHasNoLogin(t *testing.T) {
 		t.Error("HSTS on plain http")
 	}
 }
+
+// The edition's Guard sees only signed-in API requests: signing in, the
+// sign-in mode and the static files stay outside it.
+func TestNetworkGuard(t *testing.T) {
+	var refuse atomic.Bool
+	n := newNetServer(t, func(c *Config) {
+		c.Network.Guard = func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if refuse.Load() {
+					writeError(w, http.StatusForbidden, "refused by the edition")
+					return
+				}
+				next.ServeHTTP(w, r)
+			})
+		}
+	})
+	refuse.Store(true)
+	if w := n.call(http.MethodGet, "/", "", ""); w.Code != http.StatusOK {
+		t.Errorf("static page: %d", w.Code)
+	}
+	if w := n.call(http.MethodGet, "/api/auth", "", ""); w.Code != http.StatusOK {
+		t.Errorf("auth mode: %d", w.Code)
+	}
+	if w := n.call(http.MethodGet, "/api/state", "", ""); w.Code != http.StatusUnauthorized {
+		t.Errorf("state without signing in: %d, want 401 (the token is checked first)", w.Code)
+	}
+	alice := n.login(t, "alice")
+	if w := n.call(http.MethodGet, "/api/state", "", alice); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "refused by the edition") {
+		t.Errorf("state while refused: %d %s", w.Code, w.Body.String())
+	}
+	refuse.Store(false)
+	if w := n.call(http.MethodGet, "/api/state", "", alice); w.Code != http.StatusOK {
+		t.Errorf("state once allowed: %d %s", w.Code, w.Body.String())
+	}
+}

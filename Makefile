@@ -18,7 +18,7 @@ GOWINRES_VERSION      := v0.3.3
 
 export CGO_ENABLED := 0
 
-.PHONY: help build run docker docker-images spdx-check demo demo-site demo-serve test cover e2e e2e-setup lint fmt fmt-check vet js-check sec vuln check tools icons linux mac windows cross clean tidy
+.PHONY: help build run docker docker-images spdx-check demo demo-site demo-serve test cover e2e e2e-setup lint fmt fmt-check vet js-check sec vuln check tools icons linux mac windows cross release-files clean tidy
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  \033[36m%-11s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -119,6 +119,14 @@ define cross_build
 	GOOS=$(1) GOARCH=$(2) go build -trimpath -ldflags '$(LDFLAGS)$(if $(filter windows,$(1)), -H=windowsgui)' -o $(DIST)/$(BINARY)-$(1)-$(2)$(if $(filter windows,$(1)),.exe) ./cmd/$(BINARY)
 endef
 
+# The release files `make cross` builds, as the website's download links
+# name them (burrowscope-site tools/mksite checks it against this list).
+RELEASE_FILES := $(foreach a,amd64 arm64,$(BINARY)-darwin-$(a)-app.zip $(BINARY)-windows-$(a).exe $(BINARY)-linux-$(a).tar.gz)
+
+# macOS wants a numeric x.y[.z] bundle version: the tag's (v1.2.3-4-gabc
+# gives 1.2.3), or 0.0.0 for an untagged build such as c577c0f-dirty.
+MAC_VERSION = $(or $(shell echo '$(VERSION)' | sed -nE 's/^v?([0-9]+\.[0-9]+(\.[0-9]+)?)([-+].*)?$$/\1/p'),0.0.0)
+
 # $(call linux_pkg,GOARCH) packs the binary, a desktop launcher and icons
 # into dist/burrowscope-linux-GOARCH.tar.gz (see packaging/linux/INSTALL.txt).
 define linux_pkg
@@ -140,7 +148,7 @@ define mac_app
 	cp $(DIST)/$(BINARY)-darwin-$(1) $(DIST)/pkg/darwin-$(1)/BurrowScope.app/Contents/Resources/$(BINARY)
 	cp assets/icon/burrowscope.icns $(DIST)/pkg/darwin-$(1)/BurrowScope.app/Contents/Resources/
 	install -m755 packaging/macos/launcher.sh $(DIST)/pkg/darwin-$(1)/BurrowScope.app/Contents/MacOS/BurrowScope
-	sed 's/@VERSION@/$(VERSION)/g' packaging/macos/Info.plist > $(DIST)/pkg/darwin-$(1)/BurrowScope.app/Contents/Info.plist
+	sed -e 's/@VERSION@/$(MAC_VERSION)/g' -e 's/@NAME@/BurrowScope/g' -e 's/@BUNDLE_ID@/net.hnylabs.burrowscope/g' packaging/macos/Info.plist > $(DIST)/pkg/darwin-$(1)/BurrowScope.app/Contents/Info.plist
 	rm -f $(DIST)/burrowscope-darwin-$(1)-app.zip
 	cd $(DIST)/pkg/darwin-$(1) && zip -qry ../../burrowscope-darwin-$(1)-app.zip BurrowScope.app
 endef
@@ -162,6 +170,10 @@ windows: ## Build Windows binaries (amd64, arm64) into ./dist
 	$(call cross_build,windows,arm64)
 
 cross: linux mac windows ## Build for Linux, macOS and Windows
+	@cd $(DIST) && ls $(RELEASE_FILES) >/dev/null
+
+release-files: ## Print the release file names (what the website links to)
+	@echo $(RELEASE_FILES)
 
 tidy: ## go mod tidy
 	go mod tidy
