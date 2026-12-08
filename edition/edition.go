@@ -136,6 +136,11 @@ type Certificate struct {
 	Changed bool
 }
 
+// ErrServerNotAllowed is matched (errors.Is) by a Connect error for a
+// server that network mode's allowlist (NetworkConfig.Servers) doesn't
+// have. Its text names the servers that are allowed.
+var ErrServerNotAllowed = errors.New("server not allowed")
+
 // UntrustedCertificate returns the certificate a Connect error is about,
 // if the error is that the certificate is not trusted.
 func UntrustedCertificate(err error) (Certificate, bool) {
@@ -175,6 +180,10 @@ type NetworkConfig struct {
 	// SelfSigned says the certificate is self-signed: no HSTS then, so a
 	// renewed certificate can still be accepted in the browser.
 	SelfSigned bool
+	// Servers, when set, are the only vCenters or ESXi hosts anyone signed
+	// in may connect to (as typed in Connect: host, or host:port; 443 when
+	// left out). Empty: any. Check them with server.CheckServers first.
+	Servers []string
 	// SessionTTL ends a session this long after sign-in; IdleTTL after this
 	// long without a request. Zero means the defaults (12 h, 1 h).
 	SessionTTL, IdleTTL time.Duration

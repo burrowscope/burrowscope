@@ -39,19 +39,22 @@ func (h host) WriteError(w http.ResponseWriter, status int, msg string) {
 func (h host) Log() *slog.Logger { return h.s.log }
 
 func (h host) DecodeScan(w http.ResponseWriter, r *http.Request) (*inventory.Inventory, bool) {
-	return decodeScan(w, r)
+	return h.s.decodeScan(w, r)
 }
 
 func (h host) Connect(ctx context.Context, cred edition.Credentials) (edition.Session, error) {
 	// The scan may outlive the request that started it only as long as
 	// the server lives.
+	if err := h.s.serverAllowed(cred.Server); err != nil {
+		return nil, err
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(h.s.life, cancel)()
 	return vsphere.Open(ctx, cred, h.s.log)
 }
 
-func (h host) WriteConnectError(w http.ResponseWriter, err error) { writeConnectError(w, err) }
+func (h host) WriteConnectError(w http.ResponseWriter, err error) { h.s.writeConnectError(w, err) }
 
 func (h host) TryBusy() (func(), bool) {
 	if !h.s.busy.CompareAndSwap(false, true) {

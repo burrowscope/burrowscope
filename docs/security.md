@@ -109,8 +109,9 @@ what it defends against and how.
   limit Excel would call the file corrupt.
 
 ### Input limits
-- Connect body ≤ 16 KiB; saved-scan import ≤ 256 MiB; header ≤ 64 KiB;
-  read-header timeout 10 s.
+- Connect body ≤ 16 KiB; saved-scan import ≤ 256 MiB, at most 2 read at
+  once (a third answers 503 with Retry-After, so uploads can't run the
+  server out of memory); header ≤ 64 KiB; read-header timeout 10 s.
 - The server field accepts only `host` or `host:port` (hostname or IP; no
   scheme, path, query, userinfo or whitespace). The connection always goes
   to `https://<host>/sdk`.
@@ -172,6 +173,23 @@ what it defends against and how.
     request's connection is closed rather than drained.
   - HSTS is sent unless the certificate is self-signed (so a renewed one can
     still be accepted). Proxy headers are not trusted for the client address.
+  - Anyone signed in can make the server connect out, so it shouldn't
+    become a network scanner. A failed connect answers only "Could not
+    connect or sign in" (the detail, such as "connection refused" or a TLS
+    error, goes to the server's log); a timeout, a cancel and the
+    certificate to pin still show. With `edition.NetworkConfig.Servers`
+    (Pro's `-vcenters`) only those servers can be connected, by the
+    connect form and by an extension's `Host.Connect` alike (403 for any
+    other). Servers match by host, case-insensitively, and port (443 when
+    left out). A bad entry stops the server at start, and a list of only
+    bad entries would allow nothing. Pro redacts the same way in a
+    scheduled scan's result and a failed refresh, and lets the allowlist's
+    refusal through (`edition.ErrServerNotAllowed`). Without an allowlist,
+    the time a connect takes (refused at once, or timing out) and the
+    certificate prompt can still hint at what listens where: the allowlist
+    is what closes that.
+  - Scan-file uploads hold one of two slots while they are read; the
+    server's 5-minute read timeout ends a slow one.
 - `edition.KeepAliver` can keep the Windows app from its idle quit; only the
   extension decides, and an extension's state can only be changed with the
   token.

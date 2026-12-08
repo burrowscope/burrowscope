@@ -10,6 +10,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -37,6 +38,9 @@ import (
 const (
 	maxConnectBody = 16 << 10
 	maxImportBody  = inventory.MaxScanBytes
+	// maxImports bounds the scan files read at once: each may take
+	// hundreds of megabytes of memory while it is decoded.
+	maxImports     = 2
 	collectTimeout = 15 * time.Minute
 	// filesTimeout bounds listing datastore files, which runs after the
 	// scan has been loaded (see startFileScan).
@@ -116,6 +120,11 @@ type Server struct {
 	// extension's rebuild and a scan finishing at the same time cannot
 	// lose either.
 	buildMu sync.Mutex
+	// allowed is network mode's allowlist of servers (serverKey to the
+	// list as given, for messages); nil: any.
+	allowed     map[string]bool
+	allowedList []string
+	imports     chan struct{} // maxImports slots
 }
 
 // New returns a server for the given config.
@@ -124,12 +133,22 @@ func New(cfg Config) *Server {
 	if now == nil {
 		now = time.Now
 	}
-	s := &Server{auth: newAuth(cfg.Token, now(), cfg.OnTokenRotated, cfg.OnBootExpired), static: cfg.Static, log: cfg.Log, now: now, hosts: map[string]bool{}, origins: map[string]bool{}}
+	s := &Server{auth: newAuth(cfg.Token, now(), cfg.OnTokenRotated, cfg.OnBootExpired), static: cfg.Static, log: cfg.Log, now: now, hosts: map[string]bool{}, origins: map[string]bool{},
+		imports: make(chan struct{}, maxImports)}
 	s.life, s.endLife = context.WithCancel(context.Background())
 	s.logs, s.onQuit, s.edition = cfg.Logs, cfg.OnQuit, cfg.Edition
 	s.lastSeen.Store(now().UnixNano())
 	if cfg.Network != nil {
 		s.logins = newLogins(cfg.Network)
+		if len(cfg.Network.Servers) > 0 {
+			s.allowed = map[string]bool{} // fail closed: an allowlist of only bad entries allows nothing
+		}
+		for _, sv := range cfg.Network.Servers {
+			if k, err := serverKey(sv); err == nil { // CheckServers refused the others
+				s.allowed[k] = true
+				s.allowedList = append(s.allowedList, strings.TrimSpace(sv))
+			}
+		}
 		for _, hp := range cfg.Network.Hosts {
 			s.hosts[hp] = true
 			s.origins["https://"+hp] = true
@@ -415,6 +434,10 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if err := s.serverAllowed(req.Server); err != nil {
+		s.writeConnectError(w, err)
+		return
+	}
 	s.collect(w, r, func(ctx context.Context) (*vsphere.Session, error) {
 		return vsphere.Connect(ctx, vsphere.Credentials{
 			Server: req.Server, Username: strings.TrimSpace(req.Username), Password: req.Password, Fingerprint: req.Fingerprint,
@@ -445,8 +468,7 @@ func (s *Server) collect(w http.ResponseWriter, r *http.Request, open func(conte
 	defer context.AfterFunc(s.life, cancel)()
 	sess, err := open(ctx)
 	if err != nil {
-		s.log.Info("vSphere connect failed", "err", err)
-		writeConnectError(w, err)
+		s.writeConnectError(w, err)
 		return
 	}
 	s.log.Info("scanning", "server", sess.Server(), "user", sess.Username())
@@ -501,11 +523,20 @@ func untrustedResponse(c *vsphere.UntrustedCertError) untrustedCertResponse {
 }
 
 // writeConnectError answers a failed connect or scan: an untrusted
-// certificate for the user to check and pin, or a friendly message.
-func writeConnectError(w http.ResponseWriter, err error) {
+// certificate for the user to check and pin, or a friendly message. In
+// network mode the message doesn't carry the error's detail: "connection
+// refused" or a TLS error from any address someone types would map what
+// listens where on the server's network. The detail is logged instead.
+func (s *Server) writeConnectError(w http.ResponseWriter, err error) {
+	s.log.Info("vSphere connect failed", "err", err)
 	var input edition.InputError
 	if errors.As(err, &input) {
 		writeError(w, http.StatusBadRequest, input.Error())
+		return
+	}
+	var notAllowed *serverNotAllowedError
+	if errors.As(err, &notAllowed) {
+		writeError(w, http.StatusForbidden, notAllowed.Error())
 		return
 	}
 	var cert *vsphere.UntrustedCertError
@@ -513,7 +544,54 @@ func writeConnectError(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusBadGateway, untrustedResponse(cert))
 		return
 	}
+	if s.logins != nil && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+		writeError(w, http.StatusBadGateway, "Could not connect or sign in. Check the server's name and port, and the username and password; this BurrowScope server's log has the details.")
+		return
+	}
 	writeError(w, http.StatusBadGateway, friendlyError(err))
+}
+
+// serverNotAllowedError is a connect to a server network mode's allowlist
+// doesn't have.
+type serverNotAllowedError struct{ allowed []string }
+
+func (e *serverNotAllowedError) Is(target error) bool { return target == edition.ErrServerNotAllowed }
+
+func (e *serverNotAllowedError) Error() string {
+	return "This BurrowScope server only connects to: " + strings.Join(e.allowed, ", ") + "."
+}
+
+// serverKey is how a server is compared with the allowlist: its host,
+// lower case, and port (443 when left out), so "VC1.corp" and
+// "vc1.corp:443" are the same server.
+func serverKey(server string) (string, error) {
+	u, err := vsphere.ParseServer(server)
+	if err != nil {
+		return "", err
+	}
+	return net.JoinHostPort(strings.ToLower(u.Hostname()), cmp.Or(u.Port(), "443")), nil
+}
+
+// CheckServers checks a network-mode allowlist (edition.NetworkConfig.Servers).
+func CheckServers(servers []string) error {
+	for _, sv := range servers {
+		if _, err := serverKey(sv); err != nil {
+			return fmt.Errorf("%q is not a server name or address (host, or host:port)", sv)
+		}
+	}
+	return nil
+}
+
+// serverAllowed refuses a server the allowlist doesn't have (network mode
+// with an allowlist only).
+func (s *Server) serverAllowed(server string) error {
+	if s.allowed == nil {
+		return nil
+	}
+	if k, err := serverKey(server); err == nil && s.allowed[k] {
+		return nil
+	}
+	return &serverNotAllowedError{allowed: s.allowedList}
 }
 
 func friendlyError(err error) string {
@@ -550,7 +628,15 @@ func (s *Server) handleDemo(w http.ResponseWriter, r *http.Request) {
 
 // decodeScan reads a saved scan from the request. Scan files are
 // untrusted (anyone can send you one), so size and shape are checked.
-func decodeScan(w http.ResponseWriter, r *http.Request) (*inventory.Inventory, bool) {
+func (s *Server) decodeScan(w http.ResponseWriter, r *http.Request) (*inventory.Inventory, bool) {
+	select {
+	case s.imports <- struct{}{}:
+		defer func() { <-s.imports }()
+	default:
+		w.Header().Set("Retry-After", "5")
+		writeError(w, http.StatusServiceUnavailable, "Other scan files are being opened right now; try again in a moment.")
+		return nil, false
+	}
 	var inv inventory.Inventory
 	if !decodeJSON(w, r, maxImportBody, &inv) {
 		return nil, false
@@ -576,7 +662,7 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 	if !s.notBusy(w) {
 		return
 	}
-	inv, ok := decodeScan(w, r)
+	inv, ok := s.decodeScan(w, r)
 	if !ok {
 		return
 	}

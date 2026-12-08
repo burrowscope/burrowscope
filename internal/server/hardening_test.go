@@ -1,0 +1,186 @@
+// SPDX-FileCopyrightText: 2026 HNY Labs LLC
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+package server
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/burrowscope/burrowscope/edition"
+)
+
+// closedPort is a loopback address nothing listens on.
+func closedPort(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	return addr
+}
+
+func connectBody(server string) string {
+	return `{"server":"` + server + `","username":"ro","password":"pw"}`
+}
+
+// In network mode a failed connect says only that it failed: the detail
+// ("connection refused", a TLS error) would let anyone signed in map what
+// listens where on the server's network. The detail goes to the log.
+// Local mode keeps it: the person there owns the network view anyway.
+func TestNetworkConnectErrorsAreGeneric(t *testing.T) {
+	addr := closedPort(t)
+	var logs bytes.Buffer
+	n := newNetServer(t, func(c *Config) { c.Log = slog.New(slog.NewTextHandler(&logs, nil)) })
+	tok := n.login(t, "alice")
+	w := n.call(http.MethodPost, "/api/connect", connectBody(addr), tok)
+	if w.Code != http.StatusBadGateway || strings.Contains(strings.ToLower(w.Body.String()), "refused") ||
+		!strings.Contains(w.Body.String(), "Could not connect") {
+		t.Errorf("network mode: %d %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(logs.String(), "refused") {
+		t.Errorf("the detail should be in the log: %s", logs.String())
+	}
+
+	local := newTestServer(t)
+	w = do(t, local, req{method: http.MethodPost, path: "/api/connect", body: connectBody(addr)})
+	if w.Code != http.StatusBadGateway || !strings.Contains(strings.ToLower(w.Body.String()), "refused") {
+		t.Errorf("local mode keeps the detail: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// What a person can act on stays: a timeout, or a cancelled scan.
+func TestNetworkConnectErrorsKeepTimeouts(t *testing.T) {
+	n := newNetServer(t)
+	w := httptest.NewRecorder()
+	host{n.s}.WriteConnectError(w, context.DeadlineExceeded)
+	if !strings.Contains(w.Body.String(), "took too long") {
+		t.Errorf("timeout: %s", w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	host{n.s}.WriteConnectError(w, errors.New("dial tcp 10.0.0.5:22: connect: connection refused"))
+	if strings.Contains(w.Body.String(), "10.0.0.5") || strings.Contains(w.Body.String(), "refused") {
+		t.Errorf("an edition's connect error leaks the detail: %s", w.Body.String())
+	}
+}
+
+// With an allowlist, network mode connects only to the servers on it,
+// through the connect form and through an edition's Host.Connect alike.
+func TestNetworkAllowedServers(t *testing.T) {
+	n := newNetServer(t, func(c *Config) {
+		c.Network.Servers = []string{"vc1.example.com", "10.0.0.9:8443"}
+	})
+	tok := n.login(t, "alice")
+	for _, refused := range []string{"evil.example.com", "vc1.example.com:8443", "10.0.0.9", "10.0.0.10:8443", "vc1.example.com.evil.net"} {
+		w := n.call(http.MethodPost, "/api/connect", connectBody(refused), tok)
+		if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "vc1.example.com, 10.0.0.9:8443") {
+			t.Errorf("%s: %d %s", refused, w.Code, w.Body.String())
+		}
+	}
+	// Allowed (any case, the default port written or not): past the
+	// allowlist, so the connect itself is tried (and fails here).
+	for _, allowed := range []string{"VC1.example.com", "vc1.example.com:443", "10.0.0.9:8443"} {
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		_, err := host{n.s}.Connect(ctx, edition.Credentials{Server: allowed, Username: "ro", Password: "pw"})
+		cancel()
+		if errors.As(err, new(*serverNotAllowedError)) {
+			t.Errorf("%s refused: %v", allowed, err)
+		}
+	}
+	_, err := host{n.s}.Connect(context.Background(), edition.Credentials{Server: "evil.example.com", Username: "ro", Password: "pw"})
+	if !errors.Is(err, edition.ErrServerNotAllowed) {
+		t.Errorf("an edition can't tell the refusal apart: %v", err)
+	}
+	w := httptest.NewRecorder()
+	host{n.s}.WriteConnectError(w, err)
+	if w.Code != http.StatusForbidden {
+		t.Errorf("Host.Connect to a server not allowed: %v, answered %d", err, w.Code)
+	}
+}
+
+// An allowlist whose entries are all bad allows nothing (fail closed).
+func TestBadAllowlistAllowsNothing(t *testing.T) {
+	n := newNetServer(t, func(c *Config) { c.Network.Servers = []string{"https://nope"} })
+	if err := n.s.serverAllowed("vc1.example.com"); err == nil {
+		t.Error("a bad-only allowlist allowed a server")
+	}
+}
+
+// Local mode has no allowlist, even if one were set.
+func TestAllowedServersAreNetworkModeOnly(t *testing.T) {
+	s := newTestServer(t)
+	if err := s.serverAllowed("anything.example.com"); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestCheckServers(t *testing.T) {
+	if err := CheckServers([]string{"vc1.example.com", "10.0.0.9:8443"}); err != nil {
+		t.Error(err)
+	}
+	for _, bad := range []string{"", "https://vc1", "vc1/sdk", "a b", "vc1:99999"} {
+		if err := CheckServers([]string{bad}); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}
+
+// At most maxImports scan files are read at once: each may be hundreds of
+// megabytes in memory, and in network mode anyone signed in may upload.
+func TestImportsAreLimited(t *testing.T) {
+	s := newTestServer(t)
+	var held []*io.PipeWriter
+	done := make(chan int, maxImports)
+	for range maxImports {
+		pr, pw := io.Pipe()
+		held = append(held, pw)
+		r := httptest.NewRequest(http.MethodPost, "http://"+testHost+"/api/import", pr)
+		r.Host = testHost
+		r.Header.Set("Authorization", "Bearer "+testToken)
+		r.Header.Set("Content-Type", "application/json")
+		go func() {
+			w := httptest.NewRecorder()
+			s.Handler().ServeHTTP(w, r)
+			done <- w.Code
+		}()
+	}
+	// Wait until both are reading their bodies.
+	deadline := time.Now().Add(5 * time.Second)
+	for len(s.imports) < maxImports && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	// A third is refused at once, not queued behind them.
+	third := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		third <- do(t, s, req{method: http.MethodPost, path: "/api/import", body: `{"schemaVersion":1}`})
+	}()
+	select {
+	case w := <-third:
+		if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" {
+			t.Errorf("a third import: %d %s", w.Code, w.Body.String())
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("a third import waited instead of being refused")
+	}
+	for _, pw := range held {
+		_ = pw.CloseWithError(errors.New("gone"))
+	}
+	for range maxImports {
+		<-done
+	}
+	// The slots are free again.
+	if w := do(t, s, req{method: http.MethodPost, path: "/api/import", body: `{"schemaVersion":99}`}); w.Code != http.StatusBadRequest {
+		t.Errorf("after: %d %s", w.Code, w.Body.String())
+	}
+}

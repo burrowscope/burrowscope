@@ -466,6 +466,25 @@ func TestRunNetworkServeError(t *testing.T) {
 	}
 }
 
+// A bad entry in the allowlist of servers stops network mode at start,
+// rather than being dropped (which could leave it open to any server).
+func TestRunNetworkBadServers(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	ed := edition.Edition{Name: "Net", Ext: &networkExt{cfg: &edition.NetworkConfig{Listener: ln, URL: "https://x/", Servers: []string{"vc1.example.com", "https://vc2"}}}}
+	// Bounded: if it started serving instead, run would only return when
+	// stopped, with no error.
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	err = run(ctx, ed, nil, io.Discard, io.Discard, true)
+	if err == nil || !strings.Contains(err.Error(), "https://vc2") {
+		t.Errorf("bad server in the allowlist: %v", err)
+	}
+}
+
 func TestRunNetworkModeChoice(t *testing.T) {
 	fakeBrowser(t, nil)
 	bad := edition.Edition{Name: "Net", Ext: &networkExt{err: errors.New("-tls-cert needs -tls-key")}}

@@ -222,6 +222,9 @@ func Run(ctx context.Context, ed edition.Edition, args []string, stdout, stderr 
 // serveNetwork runs network mode: the edition's HTTPS listener, sign-in
 // with a username and password, no private link, no browser, no Quit.
 func serveNetwork(ctx context.Context, ed edition.Edition, opts options, n *edition.NetworkConfig, logs *logbuf.Buffer, log *slog.Logger, stdout io.Writer) error {
+	if err := server.CheckServers(n.Servers); err != nil {
+		return fmt.Errorf("allowed vCenters: %w", err)
+	}
 	app := server.New(server.Config{Static: web.Static(), Log: log, Logs: logs, Edition: ed, Network: n})
 	if opts.demo {
 		app.LoadDemo()

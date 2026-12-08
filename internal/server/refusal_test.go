@@ -137,14 +137,15 @@ func TestFriendlyError(t *testing.T) {
 }
 
 func TestWriteConnectError(t *testing.T) {
+	s := newTestServer(t)
 	w := httptest.NewRecorder()
-	writeConnectError(w, fmt.Errorf("open: %w", edition.InputError{Err: errors.New("bad address")}))
+	s.writeConnectError(w, fmt.Errorf("open: %w", edition.InputError{Err: errors.New("bad address")}))
 	wantError(t, w, http.StatusBadRequest, "bad address")
 
 	// A certificate that changed since it was pinned gets a sterner
 	// warning than one never seen.
 	w = httptest.NewRecorder()
-	writeConnectError(w, &vsphere.UntrustedCertError{Host: "vc", Fingerprint: "AB", Changed: true, NotAfter: time.Unix(0, 0)})
+	s.writeConnectError(w, &vsphere.UntrustedCertError{Host: "vc", Fingerprint: "AB", Changed: true, NotAfter: time.Unix(0, 0)})
 	var resp untrustedCertResponse
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); w.Code != http.StatusBadGateway || err != nil ||
 		!resp.Certificate.Changed || !resp.Certificate.Expired || !strings.Contains(resp.Error, "intercepting") {
@@ -152,7 +153,7 @@ func TestWriteConnectError(t *testing.T) {
 	}
 
 	w = httptest.NewRecorder()
-	writeConnectError(w, context.DeadlineExceeded)
+	s.writeConnectError(w, context.DeadlineExceeded)
 	wantError(t, w, http.StatusBadGateway, "took too long")
 }
 

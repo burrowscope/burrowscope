@@ -34,10 +34,10 @@ type netServer struct {
 	calls  atomic.Int32      // Authenticate calls
 }
 
-func newNetServer(t *testing.T) *netServer {
+func newNetServer(t *testing.T, opts ...func(*Config)) *netServer {
 	t.Helper()
 	n := &netServer{clock: time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)}
-	n.s = New(Config{
+	cfg := Config{
 		Static: fstest.MapFS{"index.html": {Data: []byte("<!doctype html><title>t</title>")}},
 		Log:    slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Now:    func() time.Time { n.mu.Lock(); defer n.mu.Unlock(); return n.clock },
@@ -63,7 +63,11 @@ func newNetServer(t *testing.T) *netServer {
 			},
 			IdleTTL: time.Hour, SessionTTL: 12 * time.Hour,
 		},
-	})
+	}
+	for _, o := range opts {
+		o(&cfg)
+	}
+	n.s = New(cfg)
 	return n
 }
 
