@@ -5,6 +5,7 @@ package report_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -113,7 +114,7 @@ func TestTroubledInventoryWarns(t *testing.T) {
 			}
 		}
 	}
-	for _, want := range []string{"host-state", "cpu-overcommit", "mem-overcommit", "license-over", "license-expiry", "ds-overprov", "hw-behind"} {
+	for _, want := range []string{"host-state", "cpu-overcommit", "mem-overcommit", "license-over", "license-lapsed", "ds-overprov", "hw-behind"} {
 		if !slices.Contains(rules, want) {
 			t.Errorf("health: rule %q not raised (got %v)", want, rules)
 		}
@@ -253,5 +254,123 @@ func TestExportedFormatters(t *testing.T) {
 	}
 	if got := report.Percent(1, 0); got != 0 {
 		t.Errorf("Percent(1, 0) = %v, want 0", got)
+	}
+}
+
+// A datastore or guest partition with no capacity (inaccessible, or not
+// reported) has no meaningful free %, so it must not be called full. An
+// inaccessible datastore gets its own finding instead.
+func TestZeroCapacityIsNotFull(t *testing.T) {
+	inv := &inventory.Inventory{
+		VMs: []inventory.VM{{Name: "vm1", PowerState: "poweredOn", Tools: inventory.Tools{Status: "toolsOk", RunningStatus: "guestToolsRunning", VersionStatus: "guestToolsCurrent"},
+			Partitions: []inventory.Partition{{Path: "/mnt", CapacityBytes: 0, FreeBytes: 0}}}},
+		Datastores: []inventory.Datastore{
+			{Name: "dead", CapacityBytes: 0, UncommittedBytes: 10 * gib, Accessible: false},
+			{Name: "ok", CapacityBytes: 100 * gib, FreeBytes: 50 * gib, Accessible: true},
+		},
+	}
+	r := report.Build(inv, now)
+	health, _ := r.View("health")
+	var inaccessible int
+	for _, row := range health.Rows {
+		obj, text := row.Cells[1].Text, row.Cells[2].Text
+		switch {
+		case obj == "dead" && text == "Datastore is inaccessible" && row.Cells[0].Tone == report.ToneCrit:
+			inaccessible++
+		default:
+			t.Errorf("unexpected finding: %s: %s", obj, text)
+		}
+	}
+	if inaccessible != 1 {
+		t.Errorf("%d inaccessible findings, want 1", inaccessible)
+	}
+	for _, k := range r.Overview.KPIs {
+		if k.View != "datastores" {
+			continue
+		}
+		if !strings.Contains(k.Sub, " 0 under 15% free") {
+			t.Errorf("datastore KPI: %q", k.Sub)
+		}
+		for _, p := range k.Parts {
+			if p.Tone == report.ToneCrit || p.Tone == report.ToneWarn {
+				t.Errorf("datastore KPI part %+v", p)
+			}
+		}
+	}
+}
+
+// An expired license is critical, worded as expired, and the findings and
+// the Licenses view agree on where "expired" starts.
+func TestLicenseExpiry(t *testing.T) {
+	inv := &inventory.Inventory{Licenses: []inventory.License{
+		{Name: "gone", Expires: now.AddDate(0, 0, -3)},
+		{Name: "just-gone", Expires: now.Add(-12 * time.Hour)},
+		{Name: "today", Expires: now.Add(12 * time.Hour)},
+		{Name: "soon", Expires: now.AddDate(0, 0, 30)},
+		{Name: "later", Expires: now.AddDate(0, 0, 200)},
+	}}
+	r := report.Build(inv, now)
+	want := map[string]struct {
+		tone report.Tone
+		text string
+	}{
+		"gone":      {report.ToneCrit, "Expired " + now.AddDate(0, 0, -3).Format("2006-01-02")},
+		"just-gone": {report.ToneCrit, "Expired " + now.Add(-12*time.Hour).Format("2006-01-02")},
+		"today":     {report.ToneWarn, "Expires " + now.Add(12*time.Hour).Format("2006-01-02")},
+		"soon":      {report.ToneWarn, "Expires " + now.AddDate(0, 0, 30).Format("2006-01-02")},
+	}
+	health, _ := r.View("health")
+	got := map[string]bool{}
+	for _, row := range health.Rows {
+		obj := row.Cells[1].Text
+		w, ok := want[obj]
+		if !ok || row.Cells[0].Tone != w.tone || row.Cells[2].Text != w.text {
+			t.Errorf("finding %s: %s %q", obj, row.Cells[0].Tone, row.Cells[2].Text)
+		}
+		got[obj] = true
+	}
+	if len(got) != len(want) {
+		t.Errorf("findings for %v, want %d licenses", got, len(want))
+	}
+	for i, l := range inv.Licenses {
+		tone := cellIn(t, r, "licenses", i, 4).Tone
+		if w := want[l.Name].tone; tone != w && (w != "" || tone != report.ToneNone) {
+			t.Errorf("licenses view %s: tone %q, want %q", l.Name, tone, w)
+		}
+	}
+	for _, a := range r.Overview.Attention {
+		if a.Severity == report.ToneCrit && a.Title != "2 licenses expired" {
+			t.Errorf("overview: %q", a.Title)
+		}
+	}
+}
+
+// Templates are not VMs in any count, as in the totals and overview; the
+// host detail shows them separately.
+func TestTemplatesAreNotCountedAsVMs(t *testing.T) {
+	inv := &inventory.Inventory{
+		Hosts: []inventory.Host{{Name: "h1"}},
+		VMs: []inventory.VM{
+			{Name: "vm1", Host: "h1", PowerState: "poweredOn"},
+			{Name: "tpl", Host: "h1", PowerState: "poweredOff", Template: true},
+		},
+	}
+	r := report.Build(inv, now)
+	if c := cellIn(t, r, "hosts", 0, 6); c.Text != "1" {
+		t.Errorf("hosts view VMs = %q, want 1", c.Text)
+	}
+	detail, _ := r.RowDetail("hosts", 0)
+	got := map[string]string{}
+	for _, f := range detail[0].Fields {
+		got[f.Label] = f.Value
+	}
+	if got["VMs"] != "1" || got["Templates"] != "1" {
+		t.Errorf("host detail VMs %q, templates %q", got["VMs"], got["Templates"])
+	}
+	src, _ := r.View("source")
+	for _, row := range src.Rows {
+		if row.Cells[0].Text == "VMs / hosts / datastores" && row.Cells[1].Text != "1 / 1 / 0" {
+			t.Errorf("source: %q", row.Cells[1].Text)
+		}
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/burrowscope/burrowscope/inventory"
 )
@@ -227,9 +228,10 @@ func (ix *index) hostRows() []Row {
 		if h.BootTime.IsZero() {
 			uptime = txt("")
 		}
+		vms, _ := ix.hostVMCounts(h.Name)
 		rows = append(rows, row(func() []Section { return ix.hostDetail(h) },
 			txt(h.Name), txt(clusterName(h.Cluster)), txt(h.Model), txt(h.CPUModel), intCell(int64(h.CPUCores)),
-			bytesCell(h.MemoryBytes), intCell(int64(len(ix.vmsByHost[h.Name]))), uptime, hostStateCell(h)))
+			bytesCell(h.MemoryBytes), intCell(int64(vms)), uptime, hostStateCell(h)))
 	}
 	return rows
 }
@@ -865,12 +867,8 @@ func (ix *index) licenseRows() []Row {
 		expires := toned("Never", ToneNone)
 		if !l.Expires.IsZero() {
 			expires = dateCell(l.Expires)
-			left := int(l.Expires.Sub(ix.now).Hours() / 24)
-			switch {
-			case left < 0:
-				expires.Tone = ToneCrit
-			case left < licenseExpiryDays:
-				expires.Tone = ToneWarn
+			if tone := licenseExpiryTone(ix.now, l.Expires); tone != ToneNone {
+				expires.Tone = tone
 			}
 		}
 		detail := []Section{{Title: "License", Fields: fields(
@@ -880,6 +878,20 @@ func (ix *index) licenseRows() []Row {
 		rows = append(rows, row(fixed(detail), txt(l.Name), txt(l.MaskedKey), used, txt(total), expires))
 	}
 	return rows
+}
+
+// licenseExpiryTone is ToneCrit once a license has expired and ToneWarn
+// within licenseExpiryDays of it. The findings and the Licenses view both
+// use it, so they agree to the hour.
+func licenseExpiryTone(now, expires time.Time) Tone {
+	switch left := expires.Sub(now); {
+	case expires.IsZero():
+	case left <= 0:
+		return ToneCrit
+	case left < licenseExpiryDays*24*time.Hour:
+		return ToneWarn
+	}
+	return ToneNone
 }
 
 func esxiMajor(v string) int {
@@ -914,7 +926,7 @@ func (ix *index) sourceRows() []Row {
 		{"Scanned by", s.Username},
 		{"Collected", fmtTime(s.CollectedAt)},
 		{"Collection time", s.Duration.Round(1e8).String()},
-		{"VMs / hosts / datastores", strconv.Itoa(len(ix.inv.VMs)) + " / " + strconv.Itoa(len(ix.inv.Hosts)) + " / " + strconv.Itoa(len(ix.inv.Datastores))},
+		{"VMs / hosts / datastores", strconv.Itoa(len(ix.liveVMs())) + " / " + strconv.Itoa(len(ix.inv.Hosts)) + " / " + strconv.Itoa(len(ix.inv.Datastores))},
 	}
 	rows := make([]Row, 0, len(pairs))
 	for _, p := range pairs {

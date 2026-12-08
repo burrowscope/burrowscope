@@ -43,6 +43,7 @@ func newTestCollector() *collector {
 		dvpgName:   map[string]string{"dvportgroup-10": "dvpg-web"},
 		pools:      map[string]string{"resgroup-5": "Prod/Resources/Web"},
 		referenced: map[string]bool{},
+		ownedDirs:  map[string]bool{},
 	}
 }
 
@@ -242,6 +243,35 @@ func TestVMWithoutConfig(t *testing.T) {
 		vm.Host != "" || vm.Disks != nil || len(col.referenced) != 0 {
 		t.Errorf("inaccessible VM: %+v, referenced %v", vm, col.referenced)
 	}
+
+	// Without config its files must still not be judged orphans: the
+	// summary's VMX path claims the VMX and its folder, layoutEx the rest.
+	col = newTestCollector()
+	m.Summary.Config.VmPathName = "[ds-ssd] lost/lost.vmx"
+	m.LayoutEx = &types.VirtualMachineFileLayoutEx{File: []types.VirtualMachineFileLayoutExFileInfo{{Name: "[ds-other] lost/lost_1.vmdk"}}}
+	vm = col.vm(m)
+	if vm.VMXPath != "[ds-ssd] lost/lost.vmx" || vm.Datastore != "ds-ssd" {
+		t.Errorf("VMX path from summary: %q on %q", vm.VMXPath, vm.Datastore)
+	}
+	for _, f := range []struct {
+		ds, rel string
+		used    bool
+	}{
+		{"ds-ssd", "lost/lost.vmx", true}, {"ds-ssd", "lost/lost.vmdk", true}, {"ds-ssd", "lost/sub/x.vmdk", true},
+		{"ds-other", "lost/lost_1.vmdk", true}, {"ds-other", "lost/lost.vmdk", false},
+		{"ds-ssd", "lostx/lostx.vmdk", false}, {"ds-ssd", "stray.vmdk", false},
+	} {
+		if got := col.inUse(f.ds, f.rel); got != f.used {
+			t.Errorf("inUse(%s, %s) = %v, want %v", f.ds, f.rel, got, f.used)
+		}
+	}
+	// A VMX in the datastore root must not claim the whole datastore.
+	col = newTestCollector()
+	m.Summary.Config.VmPathName, m.LayoutEx = "[ds-ssd] lost.vmx", nil
+	col.vm(m)
+	if !col.inUse("ds-ssd", "lost.vmx") || col.inUse("ds-ssd", "stray.vmdk") {
+		t.Errorf("root VMX: owned dirs %v", col.ownedDirs)
+	}
 }
 
 func TestNICAndControllerTypes(t *testing.T) {
@@ -344,6 +374,16 @@ func TestSnapshots(t *testing.T) {
 		t.Errorf("reverted: %d (current %v), %d (current %v)", got[0].SizeBytes, got[0].Current, got[1].SizeBytes, got[1].Current)
 	}
 	info.CurrentSnapshot = refp("VirtualMachineSnapshot", "snap-2")
+	// A disk added after "after-upgrade" (base 30, 2 TB) is in no
+	// snapshot's own layout, so neither snapshot is charged for it.
+	added := *layout
+	added.File = append(slices.Clone(layout.File), types.VirtualMachineFileLayoutExFileInfo{Key: 30, Size: 2 << 40})
+	added.Disk = append(slices.Clone(layout.Disk), types.VirtualMachineFileLayoutExDiskLayout{
+		Key: 2001, Chain: []types.VirtualMachineFileLayoutExDiskUnit{{FileKey: []int32{30}}},
+	})
+	if got := snapshots(info, &added); got[0].SizeBytes != 100+1000+300 || got[1].SizeBytes != 200+400 {
+		t.Errorf("disk added after the snapshot: %d, %d", got[0].SizeBytes, got[1].SizeBytes)
+	}
 	// Without layoutEx (no permission or old host) the tree is still listed.
 	if got := snapshots(info, nil); len(got) != 3 || got[1].SizeBytes != 0 || !got[1].Current {
 		t.Errorf("without layout: %+v", got)

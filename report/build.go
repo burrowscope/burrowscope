@@ -66,11 +66,13 @@ func (ix *index) overview() Overview {
 		}
 	}
 	var dsCap, dsFree int64
-	var dsLow int
+	var dsLow, dsUnknown int
 	for _, d := range inv.Datastores {
 		dsCap += d.CapacityBytes
 		dsFree += d.FreeBytes
-		if free := pct(float64(d.FreeBytes), float64(d.CapacityBytes)); free < 10 {
+		if d.CapacityBytes <= 0 { // inaccessible or not reported: not full
+			dsUnknown++
+		} else if free := pct(float64(d.FreeBytes), float64(d.CapacityBytes)); free < 10 {
 			dsCrit++
 		} else if free < 15 {
 			dsLow++
@@ -101,7 +103,7 @@ func (ix *index) overview() Overview {
 			{"ESXi hosts", strconv.Itoa(len(inv.Hosts)), plural(len(inv.Clusters), "cluster", "clusters") + " · " + strconv.Itoa(eos) + " out of support", "hosts",
 				nonEmpty(Part{"connected", hostsUp, ToneOK}, Part{"maintenance", hostsMaint, ToneWarn}, Part{"disconnected", hostsDown, ToneCrit})},
 			{"Datastores", strconv.Itoa(len(inv.Datastores)), pctString(float64(dsCap-dsFree), float64(dsCap)) + " used · " + strconv.Itoa(dsLow+dsCrit) + " under 15% free", "datastores",
-				nonEmpty(Part{"healthy", len(inv.Datastores) - dsLow - dsCrit, ToneOK}, Part{"10–15% free", dsLow, ToneWarn}, Part{"under 10% free", dsCrit, ToneCrit})},
+				nonEmpty(Part{"healthy", len(inv.Datastores) - dsLow - dsCrit - dsUnknown, ToneOK}, Part{"10–15% free", dsLow, ToneWarn}, Part{"under 10% free", dsCrit, ToneCrit}, Part{"capacity unknown", dsUnknown, ToneMuted})},
 			{"Snapshots", strconv.Itoa(snaps), strconv.Itoa(oldSnaps) + " older than 30 days", "snapshots",
 				nonEmpty(Part{"up to 30 days old", snaps - oldSnaps, ToneOK}, Part{"older", oldSnaps, ToneCrit})},
 			{"Findings", strconv.Itoa(len(fs)), strconv.Itoa(crit) + " critical · " + strconv.Itoa(warn) + " warning", "health",

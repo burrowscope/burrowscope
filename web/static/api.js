@@ -45,7 +45,10 @@ export async function initToken() {
     store(body.token);
     return true;
   }
-  try { token = sessionStorage.getItem(TOKEN_KEY); } catch { token = null; }
+  // A token already in memory (just signed in, with storage blocked) stays.
+  if (token == null) {
+    try { token = sessionStorage.getItem(TOKEN_KEY); } catch { /* storage blocked: nothing kept */ }
+  }
   return token != null && TOKEN_RE.test(token);
 }
 

@@ -6,7 +6,7 @@ package vsphere
 import (
 	"context"
 	"fmt"
-	"maps"
+	"path"
 	"strings"
 
 	"github.com/vmware/govmomi/vim25/mo"
@@ -17,7 +17,7 @@ import (
 
 var vmProps = []string{
 	"name", "parent", "resourcePool", "config", "runtime", "guest",
-	"summary.quickStats", "summary.storage", "snapshot", "layoutEx",
+	"summary.quickStats", "summary.storage", "summary.config.vmPathName", "snapshot", "layoutEx",
 }
 
 func (col *collector) collectVMs(ctx context.Context) error {
@@ -64,8 +64,27 @@ func (col *collector) vm(m *mo.VirtualMachine) inventory.VM {
 		}
 	}
 
+	// Everything this VM owns, for orphan detection.
+	if m.LayoutEx != nil {
+		for _, f := range m.LayoutEx.File {
+			col.referenced[f.Name] = true
+		}
+	}
 	cfg := m.Config
-	if cfg == nil { // inaccessible or orphaned VMs have no config
+	if cfg == nil {
+		// Inaccessible or orphaned VMs have no config, but their files are
+		// still theirs: claim the VMX from the summary and, as the disks
+		// are unknown, its whole folder.
+		if p := m.Summary.Config.VmPathName; p != "" {
+			vm.VMXPath, vm.Datastore = p, dsFromPath(p)
+			col.referenced[p] = true
+			// A VMX in the datastore root would claim the whole datastore.
+			if i := strings.Index(p, "] "); i > 0 {
+				if dir := path.Dir(p[i+2:]); dir != "." && dir != "/" {
+					col.ownedDirs[p[:i+2]+dir] = true
+				}
+			}
+		}
 		return vm
 	}
 	vm.UUID, vm.InstanceUUID, vm.Template = cfg.Uuid, cfg.InstanceUuid, cfg.Template
@@ -89,15 +108,9 @@ func (col *collector) vm(m *mo.VirtualMachine) inventory.VM {
 	col.devices(&vm, cfg.Hardware.Device, m.Guest)
 	vm.Snapshots = snapshots(m.Snapshot, m.LayoutEx)
 
-	// Everything this VM owns, for orphan detection.
 	col.referenced[vm.VMXPath] = true
 	for _, d := range vm.Disks {
 		col.referenced[d.FileName] = true
-	}
-	if m.LayoutEx != nil {
-		for _, f := range m.LayoutEx.File {
-			col.referenced[f.Name] = true
-		}
 	}
 	return vm
 }
@@ -268,7 +281,9 @@ func (col *collector) network(b types.BaseVirtualDeviceBackingInfo) string {
 // as vCenter counts it. A snapshot's layout lists the disk chain it froze,
 // so what was written after it is in its children's chains (or, for the
 // current snapshot, the live disk) but not in its own. The base disk is
-// in every chain, so no snapshot is charged for it.
+// in every chain, so no snapshot is charged for it. Chains are compared
+// per disk (by key): a disk added after the snapshot is not in its layout
+// at all, and its whole base disk must not be charged to it.
 func snapshots(info *types.VirtualMachineSnapshotInfo, layout *types.VirtualMachineFileLayoutEx) []inventory.Snapshot {
 	if info == nil {
 		return nil
@@ -279,16 +294,19 @@ func snapshots(info *types.VirtualMachineSnapshotInfo, layout *types.VirtualMach
 			size[f.Key] = f.Size
 		}
 	}
-	chain := func(disks []types.VirtualMachineFileLayoutExDiskLayout) map[int32]bool {
-		keys := map[int32]bool{}
+	// chain gives the file keys of each disk's chain, by disk key.
+	chain := func(disks []types.VirtualMachineFileLayoutExDiskLayout) map[int32]map[int32]bool {
+		out := map[int32]map[int32]bool{}
 		for _, d := range disks {
+			keys := map[int32]bool{}
 			for _, u := range d.Chain {
 				for _, k := range u.FileKey {
 					keys[k] = true
 				}
 			}
+			out[d.Key] = keys
 		}
-		return keys
+		return out
 	}
 	layouts := map[string]types.VirtualMachineFileLayoutExSnapshotLayout{}
 	if layout != nil {
@@ -296,14 +314,18 @@ func snapshots(info *types.VirtualMachineSnapshotInfo, layout *types.VirtualMach
 			layouts[l.Key.Value] = l
 		}
 	}
-	diff := func(a, b map[int32]bool) int64 {
-		var n int64
-		for k := range a {
-			if !b[k] {
-				n += size[k]
+	// written adds to after the files in later chains that are not in
+	// own, for the disks the snapshot froze.
+	written := func(after map[int32]bool, own, later map[int32]map[int32]bool) {
+		for disk, files := range later {
+			if mine, ok := own[disk]; ok {
+				for k := range files {
+					if !mine[k] {
+						after[k] = true
+					}
+				}
 			}
 		}
-		return n
 	}
 
 	var out []inventory.Snapshot
@@ -319,16 +341,19 @@ func snapshots(info *types.VirtualMachineSnapshotInfo, layout *types.VirtualMach
 				Current: info.CurrentSnapshot != nil && info.CurrentSnapshot.Value == t.Snapshot.Value,
 			}
 			if l, ok := layouts[t.Snapshot.Value]; ok {
-				after := map[int32]bool{}
+				own, after := chain(l.Disk), map[int32]bool{}
 				for _, c := range t.ChildSnapshotList {
 					if cl, ok := layouts[c.Snapshot.Value]; ok {
-						maps.Copy(after, chain(cl.Disk))
+						written(after, own, chain(cl.Disk))
 					}
 				}
 				if s.Current && layout != nil {
-					maps.Copy(after, chain(layout.Disk))
+					written(after, own, chain(layout.Disk))
 				}
-				s.SizeBytes = size[l.DataKey] + diff(after, chain(l.Disk))
+				s.SizeBytes = size[l.DataKey]
+				for k := range after {
+					s.SizeBytes += size[k]
+				}
 				if l.MemoryKey >= 0 {
 					s.SizeBytes += size[l.MemoryKey]
 				}

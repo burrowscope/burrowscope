@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"slices"
@@ -16,8 +17,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vmware/govmomi/property"
 	"github.com/vmware/govmomi/simulator"
+	"github.com/vmware/govmomi/vim25"
 	"github.com/vmware/govmomi/vim25/mo"
+	"github.com/vmware/govmomi/vim25/soap"
 	"github.com/vmware/govmomi/vim25/types"
 
 	"github.com/burrowscope/burrowscope/edition"
@@ -467,5 +471,94 @@ func TestPinnedDialerEdgeCases(t *testing.T) {
 	}
 	if err := verifyPinned(tls.ConnectionState{}, "h", ""); err == nil {
 		t.Error("handshake without a certificate accepted")
+	}
+}
+
+// Stopping a datastore listing also cancels its task, so the search does
+// not keep running on the host after nobody wants the result.
+func TestStoppedListingCancelsTask(t *testing.T) {
+	// LockHandoff 0: otherwise the delayed task holds a lock that blocks
+	// every property read until it finishes.
+	simulator.TaskDelay.MethodDelay = map[string]int{"SearchDatastore": 1000, "LockHandoff": 0}
+	t.Cleanup(func() { simulator.TaskDelay.MethodDelay = nil })
+	_, srv := startSim(t, nil, nil)
+	s := connectSim(t, srv)
+	ctx := context.Background()
+	_, fs, err := s.Collect(ctx, discardLog)
+	if err != nil || fs == nil {
+		t.Fatalf("collect: %v", err)
+	}
+	// Stop the scan as soon as the search task has started. vcsim never
+	// ends a property wait whose filter is gone, so stopping mid-wait
+	// would hang the server's Close.
+	stopped, cancel := context.WithCancel(ctx)
+	defer cancel()
+	c := s.client.Client
+	col := *fs.col
+	col.c = &vim25.Client{Client: c.Client, ServiceContent: c.ServiceContent, RoundTripper: cancelAfter{c.RoundTripper, "SearchDatastoreSubFolders", cancel}}
+	if _, err := col.listDatastore(stopped, col.browse[0]); err == nil {
+		t.Fatal("listing should have been stopped")
+	}
+	var tm mo.TaskManager
+	if err := property.DefaultCollector(c).RetrieveOne(ctx, *c.ServiceContent.TaskManager, []string{"recentTask"}, &tm); err != nil {
+		t.Fatal(err)
+	}
+	var tasks []mo.Task
+	if err := property.DefaultCollector(c).Retrieve(ctx, tm.RecentTask, []string{"info"}, &tasks); err != nil {
+		t.Fatal(err)
+	}
+	searches := 0
+	for _, task := range tasks {
+		if strings.HasPrefix(task.Info.Name, "SearchDatastore") {
+			searches++
+			if !task.Info.Cancelled {
+				t.Errorf("search task %s still %s, not cancelled", task.Self.Value, task.Info.State)
+			}
+		}
+	}
+	if searches != 1 {
+		t.Errorf("found %d search tasks, want 1", searches)
+	}
+	// vcsim still runs a cancelled task once its delay is over. Wait for
+	// that before the cleanup resets TaskDelay, which it reads.
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		tasks = nil
+		if err := property.DefaultCollector(c).Retrieve(ctx, tm.RecentTask, []string{"info"}, &tasks); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(tasks, func(task mo.Task) bool { return task.Info.State != types.TaskInfoStateSuccess }) {
+			return
+		}
+	}
+	t.Error("the cancelled task never finished")
+}
+
+// cancelAfter calls cancel once a call whose request type contains method
+// has returned.
+type cancelAfter struct {
+	soap.RoundTripper
+	method string
+	cancel context.CancelFunc
+}
+
+func (r cancelAfter) RoundTrip(ctx context.Context, req, res soap.HasFault) error {
+	err := r.RoundTripper.RoundTrip(ctx, req, res)
+	if strings.Contains(fmt.Sprintf("%T", req), r.method) {
+		r.cancel()
+	}
+	return err
+}
+
+// Cleanup on vCenter must outlive a cancelled scan, but not hang forever.
+func TestCleanupContext(t *testing.T) {
+	parent, cancel := context.WithCancel(context.Background())
+	cancel()
+	ctx, done := cleanupContext(parent)
+	defer done()
+	if ctx.Err() != nil {
+		t.Error("cleanup context was cancelled with its parent")
+	}
+	if dl, ok := ctx.Deadline(); !ok || time.Until(dl) > cleanupTimeout {
+		t.Errorf("cleanup context deadline %v, %v", dl, ok)
 	}
 }

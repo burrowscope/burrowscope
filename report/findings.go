@@ -35,9 +35,11 @@ var rules = map[string]rule{
 	"path-dead":      {ToneCrit, "multipath", func(n int) string { return plural(n, "storage connection", "storage connections") + " with dead paths" }},
 	"esxi-eos":       {ToneCrit, "builds", func(n int) string { return plural(n, "host", "hosts") + " on an unsupported ESXi version" }},
 	"ds-full":        {ToneCrit, "datastores", func(n int) string { return plural(n, "datastore", "datastores") + " below 10% free" }},
+	"ds-down":        {ToneCrit, "datastores", func(n int) string { return plural(n, "datastore", "datastores") + " inaccessible" }},
 	"guest-full":     {ToneCrit, "partitions", func(n int) string { return plural(n, "guest partition", "guest partitions") + " below 5% free" }},
 	"tools-down":     {ToneCrit, "tools", func(n int) string { return plural(n, "running VM", "running VMs") + " without VMware Tools running" }},
 	"mem-swap":       {ToneCrit, "memory", func(n int) string { return plural(n, "VM is", "VMs are") + " swapping to disk" }},
+	"license-lapsed": {ToneCrit, "licenses", func(n int) string { return plural(n, "license", "licenses") + " expired" }},
 	"license-over":   {ToneCrit, "licenses", func(n int) string { return plural(n, "license", "licenses") + " over capacity" }},
 	"host-state":     {ToneWarn, "hosts", func(n int) string { return plural(n, "host", "hosts") + " disconnected or in maintenance" }},
 	"ds-low":         {ToneWarn, "datastores", func(n int) string { return plural(n, "datastore", "datastores") + " below 15% free" }},
@@ -86,6 +88,9 @@ func (ix *index) findings() []Finding {
 			add("tools-old", vm.Name, "VMware Tools: "+lower(status), "Upgrade VMware Tools")
 		}
 		for _, p := range vm.Partitions {
+			if p.CapacityBytes <= 0 { // not reported: no free % to judge
+				continue
+			}
 			free := pct(float64(p.FreeBytes), float64(p.CapacityBytes))
 			switch {
 			case free < 5:
@@ -138,6 +143,12 @@ func (ix *index) findings() []Finding {
 	}
 
 	for _, d := range ix.inv.Datastores {
+		if !d.Accessible {
+			add("ds-down", d.Name, "Datastore is inaccessible", "Check storage connectivity from its hosts")
+		}
+		if d.CapacityBytes <= 0 { // inaccessible or not reported: no free % to judge
+			continue
+		}
 		free := pct(float64(d.FreeBytes), float64(d.CapacityBytes))
 		switch {
 		case free < 10:
@@ -165,7 +176,10 @@ func (ix *index) findings() []Finding {
 		if l.Total > 0 && l.Used > l.Total {
 			add("license-over", l.Name, "Using "+strconv.Itoa(l.Used)+" of "+strconv.Itoa(l.Total)+" "+l.CostUnit, "Add licenses or reduce usage")
 		}
-		if !l.Expires.IsZero() && l.Expires.Sub(ix.now).Hours()/24 < licenseExpiryDays {
+		switch licenseExpiryTone(ix.now, l.Expires) {
+		case ToneCrit:
+			add("license-lapsed", l.Name, "Expired "+fmtDate(l.Expires), "Renew or replace the license")
+		case ToneWarn:
 			add("license-expiry", l.Name, "Expires "+fmtDate(l.Expires), "Renew the license")
 		}
 	}

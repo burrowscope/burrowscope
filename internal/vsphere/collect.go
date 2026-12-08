@@ -43,6 +43,10 @@ type collector struct {
 	// referenced holds every "[ds] path" a VM or template uses, from
 	// layoutEx plus config, so unreferenced files can be called orphans.
 	referenced map[string]bool
+	// ownedDirs holds "[ds] folder" of VMs with no config (inaccessible or
+	// orphaned): their disks are unknown, so nothing in the folder is
+	// called an orphan.
+	ownedDirs map[string]bool
 }
 
 // Collect scans the endpoint and returns the inventory. Listing datastore
@@ -58,7 +62,9 @@ func (s *Session) Collect(ctx context.Context, log *slog.Logger) (*inventory.Inv
 	}
 	defer func() {
 		// Destroy even if ctx was cancelled, so the view does not linger on vCenter.
-		if err := v.Destroy(context.WithoutCancel(ctx)); err != nil {
+		cctx, cancel := cleanupContext(ctx)
+		defer cancel()
+		if err := v.Destroy(cctx); err != nil {
 			log.Debug("destroy container view", "err", err)
 		}
 	}()
@@ -83,6 +89,7 @@ func (s *Session) Collect(ctx context.Context, log *slog.Logger) (*inventory.Inv
 		pools:    map[string]string{},
 
 		referenced: map[string]bool{},
+		ownedDirs:  map[string]bool{},
 	}
 
 	// Order matters: later steps resolve references collected by earlier ones.
@@ -160,6 +167,16 @@ func (col *collector) collectEntities(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// cleanupTimeout bounds tidying up on vCenter after a scan was stopped: a
+// dead or unreachable vCenter must not hang the caller.
+const cleanupTimeout = 10 * time.Second
+
+// cleanupContext is for undoing our own work on vCenter (a view, a task)
+// even when ctx was cancelled, but not for longer than cleanupTimeout.
+func cleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 }
 
 func (col *collector) skip(views []string, reason string) { markNotCollected(col.inv, views, reason) }

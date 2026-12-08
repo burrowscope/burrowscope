@@ -63,14 +63,20 @@ datastores can take many minutes:
 Each accessible datastore is searched with the datastore browser (4 in
 parallel, 5 min timeout each), with one log line per datastore. Files are
 compared with the set of paths every VM's `layoutEx` and config
-reference, and unreferenced disks and configs are marked orphaned. When a
+reference, and unreferenced disks and configs are marked orphaned. A VM
+without a config (inaccessible or orphaned) claims its `.vmx` (from
+`summary.config.vmPathName`) and that whole folder, since its disks are
+unknown. A stopped or timed-out search also cancels its browser task on
+vCenter, so it does not keep running on the host. When a
 section is skipped, `NotCollectedReasons` records why (e.g. the missing
 privilege), and the view shows that text.
 
 Snapshot size is estimated from `layoutEx`, as vCenter counts it: each
 snapshot's state/memory files plus the delta disks written after it was
 taken (in its children's disk chains but not its own; the current
-snapshot also gets the live delta). The base disk is never counted.
+snapshot also gets the live delta). Chains are compared per disk, and
+only for disks in the snapshot's own layout, so a disk added later is not
+charged to it. The base disk is never counted.
 
 ## Reports
 

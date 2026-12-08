@@ -14,8 +14,15 @@ import (
 	"github.com/burrowscope/burrowscope/report"
 )
 
-// CSV writes one view as CSV.
+// utf8BOM starts every CSV: without it Excel reads the file in the local
+// code page, and "—" or accented names turn into mojibake.
+const utf8BOM = "\uFEFF"
+
+// CSV writes one view as CSV, UTF-8 with a byte order mark.
 func CSV(w io.Writer, v report.View) error {
+	if _, err := io.WriteString(w, utf8BOM); err != nil {
+		return err
+	}
 	cw := csv.NewWriter(w)
 	if err := cw.Write(v.Columns); err != nil {
 		return err

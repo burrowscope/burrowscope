@@ -33,7 +33,7 @@ func TestCSVNeutralizesFormulas(t *testing.T) {
 	if err := CSV(&buf, v); err != nil {
 		t.Fatal(err)
 	}
-	recs, err := csv.NewReader(&buf).ReadAll()
+	recs, err := csv.NewReader(strings.NewReader(strings.TrimPrefix(buf.String(), utf8BOM))).ReadAll()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,5 +268,17 @@ func TestXLSXReportsWriteErrors(t *testing.T) {
 		if err := XLSX(&limitWriter{n: limit}, r); !errors.Is(err, errFull) {
 			t.Fatalf("limit %d: err = %v, want %v", limit, err, errFull)
 		}
+	}
+}
+
+// Excel reads a CSV without a BOM in the local code page, so "—" and
+// accented names turn into mojibake. The BOM marks the file as UTF-8.
+func TestCSVStartsWithUTF8BOM(t *testing.T) {
+	var buf bytes.Buffer
+	if err := CSV(&buf, report.View{Columns: []string{"Name"}, Rows: []report.Row{{Cells: []report.Cell{{Text: "—"}}}}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := buf.String(); got != "\uFEFFName\n—\n" {
+		t.Errorf("CSV = %q", got)
 	}
 }

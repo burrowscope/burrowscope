@@ -194,6 +194,7 @@ Findings are grouped on the Overview and listed one by one under
 |---|---|---|
 | Snapshot age | > 7 days | > 30 days |
 | Datastore free space | < 15% | < 10% |
+| Datastore inaccessible | | yes |
 | Guest partition free space | < 10% | < 5% |
 | Datastore provisioned > capacity | yes | |
 | VMware Tools | outdated / upgrade available | not running on a powered-on VM |
@@ -209,6 +210,9 @@ Findings are grouped on the Overview and listed one by one under
 | License expiry | < 90 days | expired / over capacity |
 | Info only | E1000 NICs, VM hardware 4+ versions behind, orphaned files | |
 
+Datastores and guest partitions that report no capacity (e.g. an
+inaccessible datastore) are not judged on free space.
+
 ## Orphaned files
 
 When the scan account can browse datastores, file listing runs **after**
@@ -220,7 +224,9 @@ scan or export taken before then has these two views as "not collected".
 
 A virtual disk, snapshot delta or `.vmx` counts as orphaned when no VM or
 template in this vCenter uses it. BurrowScope compares every file on the
-datastore against each VM's full file layout. Check before deleting:
+datastore against each VM's full file layout. For an inaccessible or
+orphaned VM, whose layout vCenter cannot read, nothing in its folder is
+flagged. Check before deleting:
 
 - Another vCenter, or a standalone ESXi host, may use the same datastore.
 - A VM being created or migrated at scan time can briefly look orphaned.
@@ -233,7 +239,8 @@ vSphere housekeeping folders (`.vSphere-HA`, `.sdd.sf`, …) are left out.
 
 - **Export CSV** (per view) — cells starting with `= + - @` are prefixed
   with `'` so spreadsheet apps do not run them as formulas. Plain numbers,
-  negative ones included, stay numbers.
+  negative ones included, stay numbers. The file is UTF-8 with a byte
+  order mark, so Excel shows names and symbols such as "—" correctly.
 - **Export all to Excel** — one sheet per view, header row frozen, filters on.
   Numbers are real numbers you can sum, filter and chart:
   - sizes in **GiB** (header says so, e.g. *Capacity (GiB)*)

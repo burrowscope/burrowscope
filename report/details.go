@@ -323,6 +323,7 @@ func (ix *index) hostDetail(h *inventory.Host) []Section {
 	if !h.BootTime.IsZero() {
 		uptime = fmtDays(days(ix.now, h.BootTime))
 	}
+	nVMs, nTemplates := ix.hostVMCounts(h.Name)
 	secs := []Section{
 		{Title: "General", Fields: fields(
 			"Cluster", clusterName(h.Cluster),
@@ -333,7 +334,8 @@ func (ix *index) hostDetail(h *inventory.Host) []Section {
 			"Maintenance mode", yesNo(h.InMaintenance),
 			"Boot time", fmtTime(h.BootTime),
 			"Uptime", uptime,
-			"VMs", strconv.Itoa(len(ix.vmsByHost[h.Name])),
+			"VMs", strconv.Itoa(nVMs),
+			"Templates", strconv.Itoa(nTemplates),
 			"NTP servers", joinOr(h.NTPServers),
 			"DNS servers", joinOr(h.DNSServers),
 			"Managed object ID", h.MoRef,
@@ -377,6 +379,19 @@ func (ix *index) hostDetail(h *inventory.Host) []Section {
 	return append(secs, nics, vmk, hba, mp, vms)
 }
 
+// hostVMCounts splits a host's VMs from its templates, which every total
+// and the overview leave out of VM counts.
+func (ix *index) hostVMCounts(host string) (vms, templates int) {
+	for _, vm := range ix.vmsByHost[host] {
+		if vm.Template {
+			templates++
+		} else {
+			vms++
+		}
+	}
+	return vms, templates
+}
+
 func clusterName(c string) string {
 	if c == "" {
 		return "Standalone"
@@ -392,7 +407,8 @@ func nicSpeedCell(n inventory.HostNIC) Cell {
 	if n.SpeedMbps == 0 {
 		return toned("Link down", ToneCrit)
 	}
-	s := strconv.Itoa(n.SpeedMbps/1000) + " Gb/s"
+	// 'g' keeps 2.5 GbE as "2.5 Gb/s" and 10 GbE as "10 Gb/s".
+	s := strconv.FormatFloat(float64(n.SpeedMbps)/1000, 'g', -1, 64) + " Gb/s"
 	if n.SpeedMbps < 1000 {
 		s = strconv.Itoa(n.SpeedMbps) + " Mb/s"
 	}

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"path"
 	"regexp"
 	"slices"
 	"strconv"
@@ -210,6 +211,16 @@ func (col *collector) listDatastore(ctx context.Context, ds dsBrowse) ([]invento
 	}
 	info, err := task.WaitForResultEx(ctx)
 	if err != nil {
+		if ctx.Err() != nil {
+			// Stopped or out of time: the search would otherwise keep
+			// running on the host. Cancelling our own task changes nothing
+			// in the inventory.
+			cctx, cancel := cleanupContext(ctx)
+			defer cancel()
+			if cerr := task.Cancel(cctx); cerr != nil {
+				col.log.Debug("cancel datastore search", "datastore", ds.name, "err", cerr)
+			}
+		}
 		return nil, err
 	}
 	res, ok := info.Result.(types.ArrayOfHostDatastoreBrowserSearchResults)
@@ -233,13 +244,27 @@ func (col *collector) listDatastore(ctx context.Context, ds dsBrowse) ([]invento
 			f := inventory.DatastoreFile{
 				Datastore: ds.name, Path: rel, Type: typ, SizeBytes: fi.FileSize, Modified: derefTime(fi.Modification),
 			}
-			if ds.orphanCheckable() && !col.referenced["["+ds.name+"] "+rel] {
+			if ds.orphanCheckable() && !col.inUse(ds.name, rel) {
 				f.Orphan = orphanReason(typ)
 			}
 			out = append(out, f)
 		}
 	}
 	return out, nil
+}
+
+// inUse reports whether a VM claims the file at rel on datastore ds: by
+// its path, or by a folder of a VM whose files are unknown.
+func (col *collector) inUse(ds, rel string) bool {
+	if col.referenced["["+ds+"] "+rel] {
+		return true
+	}
+	for dir := path.Dir(rel); dir != "." && dir != "/"; dir = path.Dir(dir) {
+		if col.ownedDirs["["+ds+"] "+dir] {
+			return true
+		}
+	}
+	return false
 }
 
 // hiddenDir skips vSphere's own housekeeping folders (.vSphere-HA,

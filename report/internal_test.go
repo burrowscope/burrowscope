@@ -3,7 +3,11 @@
 
 package report
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/burrowscope/burrowscope/inventory"
+)
 
 func TestMaxHWVersion(t *testing.T) {
 	for esxi, want := range map[string]int{
@@ -32,5 +36,13 @@ func TestSmallHelpers(t *testing.T) {
 	}
 	if got := focus(secs, "B"); got[0].Title != "B" || got[1].Title != "A" {
 		t.Errorf("focus(B) = %v", got)
+	}
+}
+
+func TestNICSpeedKeepsFractions(t *testing.T) {
+	for mbps, want := range map[int]string{0: "Link down", 100: "100 Mb/s", 1000: "1 Gb/s", 2500: "2.5 Gb/s", 25000: "25 Gb/s", 100000: "100 Gb/s"} {
+		if got := nicSpeedCell(inventory.HostNIC{SpeedMbps: mbps}).Text; got != want {
+			t.Errorf("nicSpeedCell(%d) = %q, want %q", mbps, got, want)
+		}
 	}
 }

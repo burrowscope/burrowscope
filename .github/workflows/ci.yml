@@ -18,7 +18,9 @@ permissions:
 # A newer push to the same branch or PR cancels the older run.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # A newer push replaces a running check, except on main, where the run
+  # may be deploying or releasing: it finishes, and the next one waits.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 # Third-party actions are pinned to full commit SHAs (tag in the comment),
 # so a moved or compromised tag cannot change what runs here.
