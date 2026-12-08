@@ -6,6 +6,7 @@ package vsphere
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/vmware/govmomi/vim25/mo"
@@ -263,8 +264,11 @@ func (col *collector) network(b types.BaseVirtualDeviceBackingInfo) string {
 }
 
 // snapshots flattens the snapshot tree and estimates each snapshot's size:
-// its memory/state files plus the delta disks written while it was the
-// newest snapshot. The current snapshot also gets the live delta.
+// its memory/state files plus the delta disks written after it was taken,
+// as vCenter counts it. A snapshot's layout lists the disk chain it froze,
+// so what was written after it is in its children's chains (or, for the
+// current snapshot, the live disk) but not in its own. The base disk is
+// in every chain, so no snapshot is charged for it.
 func snapshots(info *types.VirtualMachineSnapshotInfo, layout *types.VirtualMachineFileLayoutEx) []inventory.Snapshot {
 	if info == nil {
 		return nil
@@ -303,8 +307,8 @@ func snapshots(info *types.VirtualMachineSnapshotInfo, layout *types.VirtualMach
 	}
 
 	var out []inventory.Snapshot
-	var walk func(trees []types.VirtualMachineSnapshotTree, parent string, parentChain map[int32]bool, depth int)
-	walk = func(trees []types.VirtualMachineSnapshotTree, parent string, parentChain map[int32]bool, depth int) {
+	var walk func(trees []types.VirtualMachineSnapshotTree, parent string, depth int)
+	walk = func(trees []types.VirtualMachineSnapshotTree, parent string, depth int) {
 		if depth > 64 {
 			return
 		}
@@ -314,21 +318,25 @@ func snapshots(info *types.VirtualMachineSnapshotInfo, layout *types.VirtualMach
 				PowerState: string(t.State), Parent: parent,
 				Current: info.CurrentSnapshot != nil && info.CurrentSnapshot.Value == t.Snapshot.Value,
 			}
-			own := map[int32]bool{}
 			if l, ok := layouts[t.Snapshot.Value]; ok {
-				own = chain(l.Disk)
-				s.SizeBytes = size[l.DataKey] + diff(own, parentChain)
+				after := map[int32]bool{}
+				for _, c := range t.ChildSnapshotList {
+					if cl, ok := layouts[c.Snapshot.Value]; ok {
+						maps.Copy(after, chain(cl.Disk))
+					}
+				}
+				if s.Current && layout != nil {
+					maps.Copy(after, chain(layout.Disk))
+				}
+				s.SizeBytes = size[l.DataKey] + diff(after, chain(l.Disk))
 				if l.MemoryKey >= 0 {
 					s.SizeBytes += size[l.MemoryKey]
 				}
-				if s.Current && layout != nil {
-					s.SizeBytes += diff(chain(layout.Disk), own)
-				}
 			}
 			out = append(out, s)
-			walk(t.ChildSnapshotList, t.Name, own, depth+1)
+			walk(t.ChildSnapshotList, t.Name, depth+1)
 		}
 	}
-	walk(info.RootSnapshotList, "", map[int32]bool{}, 0)
+	walk(info.RootSnapshotList, "", 0)
 	return out
 }

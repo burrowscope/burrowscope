@@ -324,15 +324,26 @@ func TestSnapshots(t *testing.T) {
 	}
 	got := snapshots(info, layout)
 	want := []inventory.Snapshot{
-		// State + memory + the disks added since its (absent) parent.
-		{Name: "before-upgrade", Description: "pre", Created: created.UTC(), Quiesced: true, PowerState: "poweredOn", SizeBytes: 100 + 1000 + 5 + 5000},
-		// State + delta 3 + the live delta 4, as it is current.
-		{Name: "after-upgrade", Created: created.UTC(), PowerState: "poweredOff", Parent: "before-upgrade", Current: true, SizeBytes: 200 + 300 + 400},
+		// State + memory + delta 3, written after it; never the base disk.
+		{Name: "before-upgrade", Description: "pre", Created: created.UTC(), Quiesced: true, PowerState: "poweredOn", SizeBytes: 100 + 1000 + 300},
+		// State + the live delta 4, as it is current.
+		{Name: "after-upgrade", Created: created.UTC(), PowerState: "poweredOff", Parent: "before-upgrade", Current: true, SizeBytes: 200 + 400},
 		{Name: "no-layout", Created: created.UTC(), Parent: "before-upgrade"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("snapshots:\n got %+v\nwant %+v", got, want)
 	}
+	// Reverted to "before-upgrade": it keeps delta 3 (its child froze it)
+	// and gets the new live delta 5 too.
+	reverted := *layout
+	reverted.File = append(slices.Clone(layout.File), types.VirtualMachineFileLayoutExFileInfo{Key: 5, Size: 50})
+	reverted.Disk = chain([]int32{1, 2}, []int32{5})
+	info.CurrentSnapshot = refp("VirtualMachineSnapshot", "snap-1")
+	got = snapshots(info, &reverted)
+	if got[0].SizeBytes != 100+1000+300+50 || !got[0].Current || got[1].SizeBytes != 200 || got[1].Current {
+		t.Errorf("reverted: %d (current %v), %d (current %v)", got[0].SizeBytes, got[0].Current, got[1].SizeBytes, got[1].Current)
+	}
+	info.CurrentSnapshot = refp("VirtualMachineSnapshot", "snap-2")
 	// Without layoutEx (no permission or old host) the tree is still listed.
 	if got := snapshots(info, nil); len(got) != 3 || got[1].SizeBytes != 0 || !got[1].Current {
 		t.Errorf("without layout: %+v", got)

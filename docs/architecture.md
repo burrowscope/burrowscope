@@ -67,9 +67,10 @@ reference, and unreferenced disks and configs are marked orphaned. When a
 section is skipped, `NotCollectedReasons` records why (e.g. the missing
 privilege), and the view shows that text.
 
-Snapshot size is estimated from `layoutEx`: each snapshot's state/memory
-files plus the delta disks created between it and its parent; the current
-snapshot also carries the live delta.
+Snapshot size is estimated from `layoutEx`, as vCenter counts it: each
+snapshot's state/memory files plus the delta disks written after it was
+taken (in its children's disk chains but not its own; the current
+snapshot also gets the live delta). The base disk is never counted.
 
 ## Reports
 
