@@ -1,0 +1,257 @@
+// SPDX-FileCopyrightText: 2026 HNY Labs LLC
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+package report_test
+
+import (
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/burrowscope/burrowscope/inventory"
+	"github.com/burrowscope/burrowscope/report"
+)
+
+const gib = 1 << 30
+
+// troubled is a small inventory where every warning a cluster, host,
+// datastore or license can raise is raised, which the demo does not do.
+func troubled() *inventory.Inventory {
+	return &inventory.Inventory{
+		Clusters: []inventory.Cluster{
+			{Name: "c1", DRSEnabled: true, DRSBehavior: "partiallyAutomated"},
+			{Name: "c2", DRSEnabled: true}, // behavior unknown
+		},
+		Hosts: []inventory.Host{{
+			Name: "h1", Cluster: "c1", Version: "7.0.1", ConnectionState: "disconnected",
+			CPUCores: 2, MemoryBytes: 1 * gib,
+			NICs: []inventory.HostNIC{
+				{Device: "vmnic0", SpeedMbps: 100, Duplex: false},
+				{Device: "vmnic1", SpeedMbps: 0},
+			},
+			HBAs:       []inventory.HBA{{Device: "vmhba0", Status: "offline"}},
+			Multipaths: []inventory.Multipath{{Datastore: "ds1", Paths: 2}},
+		}},
+		VMs: []inventory.VM{{
+			Name: "big", Host: "h1", Cluster: "c1", PowerState: "poweredOn", HWVersion: "vmx-13",
+			VCPU: 20, MemoryMB: 4096, Datastore: "ds1",
+			Disks: []inventory.Disk{
+				{Label: "Hard disk 1", Datastore: "ds1", Mode: "independent_persistent"},
+				{Label: "Hard disk 2", Datastore: "ds2", RDM: "physical"},
+			},
+		}},
+		Datastores: []inventory.Datastore{
+			{Name: "ds1", CapacityBytes: 100 * gib, FreeBytes: 50 * gib, UncommittedBytes: 200 * gib, Hosts: []string{"h1"}},
+			{Name: "ds2", CapacityBytes: 100 * gib, FreeBytes: 90 * gib},
+		},
+		Licenses: []inventory.License{
+			{Name: "vSphere", Used: 10, Total: 4, CostUnit: "cpuPackage", Expires: now.AddDate(0, 0, -1)},
+		},
+	}
+}
+
+func cellIn(t *testing.T, r *report.Report, view string, row, col int) report.Cell {
+	t.Helper()
+	v, ok := r.View(view)
+	if !ok || row >= len(v.Rows) {
+		t.Fatalf("view %q has no row %d", view, row)
+	}
+	return v.Rows[row].Cells[col]
+}
+
+func TestTroubledInventoryWarns(t *testing.T) {
+	r := report.Build(troubled(), now)
+
+	checks := []struct {
+		name      string
+		view      string
+		row, col  int
+		wantText  string
+		wantTone  report.Tone
+		checkText bool
+	}{
+		{"disconnected host", "hosts", 0, 8, "disconnected", report.ToneCrit, true},
+		{"partially automated DRS", "clusters", 0, 4, "Partially automated", report.ToneWarn, true},
+		{"DRS behavior unknown", "clusters", 1, 4, "Enabled", report.ToneWarn, true},
+		{"vCPU ratio over 4:1", "clusters", 0, 6, "", report.ToneWarn, false},
+		{"independent disk", "disks", 0, 6, "independent_persistent", report.ToneWarn, true},
+		{"RDM disk", "disks", 1, 6, "RDM (physical)", report.ToneNone, true},
+		{"offline HBA", "hba", 0, 6, "offline", report.ToneWarn, true},
+		{"100 Mb NIC", "hostnics", 0, 3, "100 Mb/s", report.ToneWarn, true},
+		{"half duplex", "hostnics", 0, 4, "Half", report.ToneNone, true},
+		{"link down", "hostnics", 1, 3, "Link down", report.ToneCrit, true},
+		{"no duplex when down", "hostnics", 1, 4, report.Dash, report.ToneNone, true},
+		{"overcommit status", "overcommit", 0, 4, "Review", report.ToneWarn, true},
+		{"vCPU overcommit", "overcommit", 0, 1, "", report.ToneWarn, false},
+		{"vRAM overcommit", "overcommit", 0, 2, "", report.ToneWarn, false},
+		{"storage overcommit", "overcommit", 0, 3, "", report.ToneWarn, false},
+		{"license over-used", "licenses", 0, 2, "", report.ToneCrit, false},
+		{"license expired", "licenses", 0, 4, "", report.ToneCrit, false},
+	}
+	for _, c := range checks {
+		got := cellIn(t, r, c.view, c.row, c.col)
+		if got.Tone != c.wantTone || (c.checkText && got.Text != c.wantText) {
+			t.Errorf("%s: got %q/%q, want %q/%q", c.name, got.Text, got.Tone, c.wantText, c.wantTone)
+		}
+	}
+
+	// The RDM disk sits on a datastore the VM's .vmx is not on; the VM
+	// must still be listed under that datastore.
+	ds, _ := r.View("datastores")
+	if len(ds.Rows) != 2 {
+		t.Fatalf("datastores: got %d rows, want 2", len(ds.Rows))
+	}
+
+	health, _ := r.View("health")
+	var rules []string
+	for _, row := range health.Rows {
+		for _, s := range row.Detail() {
+			for _, f := range s.Fields {
+				if f.Label == "Rule" {
+					rules = append(rules, f.Value)
+				}
+			}
+		}
+	}
+	for _, want := range []string{"host-state", "cpu-overcommit", "mem-overcommit", "license-over", "license-expiry", "ds-overprov", "hw-behind"} {
+		if !slices.Contains(rules, want) {
+			t.Errorf("health: rule %q not raised (got %v)", want, rules)
+		}
+	}
+}
+
+func TestReportLookups(t *testing.T) {
+	r := report.Build(troubled(), now)
+
+	if _, ok := r.View("nope"); ok {
+		t.Error("View found an unknown ID")
+	}
+	for _, c := range []struct {
+		id string
+		i  int
+	}{{"nope", 0}, {"vms", -1}, {"vms", 1}} {
+		if _, ok := r.RowDetail(c.id, c.i); ok {
+			t.Errorf("RowDetail(%q, %d) found a row", c.id, c.i)
+		}
+	}
+	secs, ok := r.RowDetail("vms", 0)
+	if !ok || len(secs) == 0 {
+		t.Fatalf("RowDetail(vms, 0) = %v, %v; want sections", secs, ok)
+	}
+
+	sums := r.Summaries()
+	if len(sums) != len(r.Views) {
+		t.Fatalf("got %d summaries for %d views", len(sums), len(r.Views))
+	}
+	for i, s := range sums {
+		v := r.Views[i]
+		if s.ID != v.ID || s.Count != len(v.Rows) || s.Group != v.Group || s.Collected != v.Collected {
+			t.Errorf("summary %d = %+v, does not match view %q", i, s, v.ID)
+		}
+	}
+
+	if got := (report.Row{}).Detail(); got == nil || len(got) != 0 {
+		t.Errorf("a row without detail gave %v, want an empty non-nil slice", got)
+	}
+}
+
+// Editions add views through AddView and the exported helpers; this is
+// the contract they rely on.
+func TestAddViewContract(t *testing.T) {
+	r := report.Build(troubled(), now)
+	n := len(r.Views)
+
+	r.AddView(report.View{ID: "extra", Group: "Pro", Label: "Extra", Columns: []string{"A"}})
+	v, ok := r.View("extra")
+	if !ok || len(r.Views) != n+1 || r.Views[n].ID != "extra" {
+		t.Fatalf("AddView did not append: ok=%v views=%d", ok, len(r.Views))
+	}
+	if v.Rows == nil {
+		t.Error("an added view with no rows must have an empty, not nil, Rows (JSON [] not null)")
+	}
+
+	called := 0
+	detail := func() []report.Section { called++; return []report.Section{{Title: "D"}} }
+	row := report.NewRow(detail, report.Text("a"), report.TextTone("b", report.ToneCrit), report.Text(""))
+	r.AddView(report.View{ID: "extra", Label: "Replaced", Rows: []report.Row{row}})
+	if len(r.Views) != n+1 {
+		t.Fatalf("re-adding an ID changed the view count to %d", len(r.Views))
+	}
+	v, _ = r.View("extra")
+	if v.Label != "Replaced" {
+		t.Errorf("re-adding an ID did not replace the view: label %q", v.Label)
+	}
+	if called != 0 {
+		t.Error("detail was built before it was asked for")
+	}
+	secs, ok := r.RowDetail("extra", 0)
+	if !ok || called != 1 || secs[0].Title != "D" {
+		t.Errorf("RowDetail: ok=%v called=%d secs=%v", ok, called, secs)
+	}
+	cells := v.Rows[0].Cells
+	if cells[0].Text != "a" || cells[1].Tone != report.ToneCrit || cells[2].Text != report.Dash {
+		t.Errorf("cells = %+v", cells)
+	}
+	if s := r.Summaries()[n]; s.ID != "extra" || s.Count != 1 {
+		t.Errorf("summary of added view = %+v", s)
+	}
+
+	// Replacing a built-in view keeps its place in the sidebar.
+	r.AddView(report.View{ID: "vms", Label: "Mine"})
+	if r.Views[0].Label != "Mine" || len(r.Views) != n+1 {
+		t.Errorf("replacing vms: first view %q, %d views", r.Views[0].Label, len(r.Views))
+	}
+
+	if got := report.NewRow(nil).Detail(); len(got) != 0 {
+		t.Errorf("NewRow(nil) detail = %v, want none", got)
+	}
+	secsFn := report.Sections(report.Section{Title: "X", Fields: report.Fields("k1", "v1", "k2", "")})
+	got := secsFn()
+	if len(got) != 1 || len(got[0].Fields) != 2 || got[0].Fields[0] != (report.Field{Label: "k1", Value: "v1"}) {
+		t.Errorf("Sections/Fields = %+v", got)
+	}
+}
+
+func TestExportedFormatters(t *testing.T) {
+	ts := time.Date(2026, 3, 4, 5, 6, 0, 0, time.UTC)
+	vm := &inventory.VM{Tools: inventory.Tools{Status: "notInstalled"}}
+	for _, c := range []struct{ name, got, want string }{
+		{"FormatTime", report.FormatTime(ts), "2026-03-04 05:06 UTC"},
+		{"FormatTime zero", report.FormatTime(time.Time{}), report.Dash},
+		{"FormatDate", report.FormatDate(ts), "2026-03-04"},
+		{"FormatDate zero", report.FormatDate(time.Time{}), report.Dash},
+		{"FormatBytes", report.FormatBytes(3 * gib / 2), "1.5 GiB"},
+		{"FormatBytes small", report.FormatBytes(512), "512 B"},
+		{"FormatBytes zero", report.FormatBytes(0), "0 B"},
+		{"FormatMB", report.FormatMB(2048), "2 GiB"},
+		{"FormatMHz", report.FormatMHz(2400), "2400 MHz"},
+		{"FormatMHz GHz", report.FormatMHz(24000), "24 GHz"},
+		{"FormatLimitMHz", report.FormatLimitMHz(-1), "Unlimited"},
+		{"FormatLimitMHz set", report.FormatLimitMHz(500), "500 MHz"},
+		{"FormatLimitMB", report.FormatLimitMB(-1), "Unlimited"},
+		{"FormatLimitMB set", report.FormatLimitMB(1024), "1 GiB"},
+		{"YesNo", report.YesNo(true) + report.YesNo(false), "YesNo"},
+		{"OnOff", report.OnOff(true) + report.OnOff(false), "EnabledDisabled"},
+		{"JoinOr", report.JoinOr([]string{"a", "b"}), "a, b"},
+		{"JoinOr none", report.JoinOr(nil), report.Dash},
+		{"ClusterName", report.ClusterName("c1"), "c1"},
+		{"ClusterName standalone", report.ClusterName(""), "Standalone"},
+		{"DRSLabel off", report.DRSLabel(&inventory.Cluster{}), "Disabled"},
+		{"DRSLabel manual", report.DRSLabel(&inventory.Cluster{DRSEnabled: true, DRSBehavior: "manual"}), "Manual"},
+		{"DRSLabel full", report.DRSLabel(&inventory.Cluster{DRSEnabled: true, DRSBehavior: "fullyAutomated"}), "Fully automated"},
+		{"EVCMode", report.EVCMode(""), "Disabled"},
+		{"PowerLabel template", report.PowerLabel("poweredOff", true), "Template"},
+		{"PowerLabel on", report.PowerLabel("poweredOn", false), "On"},
+		{"ToolsStatus", report.ToolsStatus(vm), "Not installed"},
+	} {
+		if c.got != c.want {
+			t.Errorf("%s = %q, want %q", c.name, c.got, c.want)
+		}
+	}
+	if got := report.Percent(1, 4); got != 25 {
+		t.Errorf("Percent(1, 4) = %v, want 25", got)
+	}
+	if got := report.Percent(1, 0); got != 0 {
+		t.Errorf("Percent(1, 0) = %v, want 0", got)
+	}
+}

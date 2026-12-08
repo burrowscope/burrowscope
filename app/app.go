@@ -31,12 +31,15 @@ import (
 	"github.com/burrowscope/burrowscope/web"
 )
 
-const (
-	defaultAddr = "127.0.0.1:7600"
-	// idleQuit: without a terminal (the Windows app) there is no Ctrl+C,
-	// so BurrowScope quits this long after its last browser tab closed.
-	idleQuit = 5 * time.Minute
-)
+const defaultAddr = "127.0.0.1:7600"
+
+// idleQuit: without a terminal (the Windows app) there is no Ctrl+C, so
+// BurrowScope quits this long after its last browser tab closed. A var so
+// tests can watch it happen.
+var idleQuit = 5 * time.Minute
+
+// openBrowser is browser.Open; a var so tests never launch a real browser.
+var openBrowser = browser.Open
 
 // Main runs BurrowScope as the given edition with the process's arguments
 // and returns the exit code.
@@ -195,7 +198,7 @@ func run(ctx context.Context, ed edition.Edition, args []string, stdout, stderr 
 	if !opts.noBrowser {
 		// The browser gets a one-time code, not the token: launcher
 		// arguments are visible to other users on this machine.
-		if err := browser.Open(ctx, base+"#boot="+app.BootCode()); err != nil {
+		if err := openBrowser(ctx, base+"#boot="+app.BootCode()); err != nil {
 			log.Warn("could not open a browser; open the link above yourself", "err", err)
 			if !hasConsole {
 				go showMessage("BurrowScope", "Could not open your web browser. Open this private link yourself:\n\n"+base+"#token="+app.Token())
@@ -307,7 +310,7 @@ func listenContainer(ctx context.Context, addr string) (net.Listener, error) {
 		return nil, errors.New("-container needs a fixed port, so it can be published")
 	}
 	var lc net.ListenConfig
-	ln, err := lc.Listen(ctx, "tcp", net.JoinHostPort("", port))
+	ln, err := lc.Listen(ctx, "tcp", net.JoinHostPort(containerHost, port))
 	if err != nil {
 		return nil, fmt.Errorf("listen on port %s: %w", port, err)
 	}
@@ -319,13 +322,21 @@ func listenContainer(ctx context.Context, addr string) (net.Listener, error) {
 // one too, yet share the host's network.
 const containerEnv = "BURROWSCOPE_CONTAINER"
 
+// containerMarkers are the files Docker and Podman create in a container.
+// containerHost is the host -container listens on: every interface. Both
+// are vars so tests can run container mode on loopback, outside a container.
+var (
+	containerMarkers = []string{"/.dockerenv", "/run/.containerenv"}
+	containerHost    = ""
+)
+
 // inContainer reports whether this process runs in a Docker or Podman
 // container that opted in to container mode.
 func inContainer() bool {
 	if os.Getenv(containerEnv) != "1" {
 		return false
 	}
-	for _, marker := range []string{"/.dockerenv", "/run/.containerenv"} {
+	for _, marker := range containerMarkers {
 		if _, err := os.Stat(marker); err == nil {
 			return true
 		}

@@ -96,6 +96,10 @@ func pinnedDialer(pin string) func(ctx context.Context, network, addr string) (n
 	}
 }
 
+// verifyRoots is the trust store for verifyPinned; nil means the system's.
+// Tests set their own CA, as they cannot add one to the system's.
+var verifyRoots *x509.CertPool
+
 func verifyPinned(cs tls.ConnectionState, host, pin string) error {
 	if len(cs.PeerCertificates) == 0 {
 		return errors.New("server sent no certificate")
@@ -105,7 +109,7 @@ func verifyPinned(cs tls.ConnectionState, host, pin string) error {
 	for _, c := range cs.PeerCertificates[1:] {
 		inter.AddCert(c)
 	}
-	_, verr := leaf.Verify(x509.VerifyOptions{DNSName: host, Intermediates: inter})
+	_, verr := leaf.Verify(x509.VerifyOptions{DNSName: host, Intermediates: inter, Roots: verifyRoots})
 	if verr == nil {
 		return nil
 	}

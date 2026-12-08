@@ -44,26 +44,31 @@ var icoSizes = [...]int{16, 24, 32, 48, 64, 128, 256}
 func main() {
 	out := flag.String("out", "assets/icon", "output directory")
 	flag.Parse()
-	if err := os.MkdirAll(*out, 0o750); err != nil {
+	if err := run(*out); err != nil {
 		log.Fatal(err)
+	}
+}
+
+// run writes every icon file into out; it is main's body, for tests.
+func run(out string) error {
+	if err := os.MkdirAll(out, 0o750); err != nil {
+		return err
 	}
 	pngs := map[int][]byte{}
 	for _, n := range pngSizes {
 		var buf bytes.Buffer
 		if err := png.Encode(&buf, render(n)); err != nil {
-			log.Fatal(err)
+			return err
 		}
 		pngs[n] = buf.Bytes()
-		write(filepath.Join(*out, fmt.Sprintf("burrowscope-%d.png", n)), pngs[n])
+		if err := os.WriteFile(filepath.Join(out, fmt.Sprintf("burrowscope-%d.png", n)), pngs[n], 0o600); err != nil {
+			return err
+		}
 	}
-	write(filepath.Join(*out, "burrowscope.ico"), ico(pngs))
-	write(filepath.Join(*out, "burrowscope.icns"), icns(pngs))
-}
-
-func write(path string, b []byte) {
-	if err := os.WriteFile(path, b, 0o600); err != nil {
-		log.Fatal(err)
+	if err := os.WriteFile(filepath.Join(out, "burrowscope.ico"), ico(pngs), 0o600); err != nil {
+		return err
 	}
+	return os.WriteFile(filepath.Join(out, "burrowscope.icns"), icns(pngs), 0o600)
 }
 
 // render draws the icon at n×n pixels, 4×4 supersampled for smooth edges.

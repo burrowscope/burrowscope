@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"math"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -229,4 +230,43 @@ func sheetXML(t *testing.T, v report.View) string {
 		t.Fatalf("not well-formed: %v", err)
 	}
 	return buf.String()
+}
+
+// limitWriter fails every write once n bytes have been written, like a
+// client that went away mid-download.
+type limitWriter struct{ n int }
+
+var errFull = errors.New("writer full")
+
+func (w *limitWriter) Write(p []byte) (int, error) {
+	if len(p) > w.n {
+		k := w.n
+		w.n = 0
+		return k, errFull
+	}
+	w.n -= len(p)
+	return len(p), nil
+}
+
+// A failed write anywhere in the workbook must be reported, not produce a
+// silently truncated file.
+func TestXLSXReportsWriteErrors(t *testing.T) {
+	now := time.Date(2026, 10, 30, 0, 0, 0, 0, time.UTC)
+	r := report.Build(demo.Inventory(now), now)
+	// A sheet big enough that the compressor writes out while the sheet
+	// is still being written, not only when it is closed.
+	big := report.View{ID: "big", Label: "Big", Columns: []string{"N"}}
+	for i := range 20000 {
+		big.Rows = append(big.Rows, report.NewRow(nil, report.Text(strconv.Itoa(i*7919))))
+	}
+	r.AddView(big)
+	var full bytes.Buffer
+	if err := XLSX(&full, r); err != nil {
+		t.Fatal(err)
+	}
+	for limit := 0; limit < full.Len(); limit += 32 << 10 {
+		if err := XLSX(&limitWriter{n: limit}, r); !errors.Is(err, errFull) {
+			t.Fatalf("limit %d: err = %v, want %v", limit, err, errFull)
+		}
+	}
 }

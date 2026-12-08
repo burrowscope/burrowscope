@@ -5,6 +5,7 @@ package demosite
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -188,5 +189,142 @@ func TestBuildScenes(t *testing.T) {
 		if _, err := Build(Options{Out: filepath.Join(t.TempDir(), "demo"), Link: "https://burrowscope.com/", Scenes: []Scene{bad}}); err == nil {
 			t.Errorf("scene %+v accepted", bad)
 		}
+	}
+}
+
+// faulty is a stand-in edition whose endpoints misbehave, and whose
+// assets can't be read when broken is set.
+type faulty struct{ broken bool }
+
+func (faulty) Augment(*report.Report, *inventory.Inventory) {}
+func (faulty) State() any                                   { return nil }
+func (faulty) Reset()                                       {}
+func (faulty) Scripts() []string                            { return nil }
+
+func (f faulty) Assets() fs.FS {
+	m := fstest.MapFS{"x.js": {Data: []byte("export {}")}}
+	if f.broken {
+		return unreadable{m}
+	}
+	return m
+}
+
+// unreadable lists its files but fails to read them.
+type unreadable struct{ fstest.MapFS }
+
+func (unreadable) ReadFile(string) ([]byte, error) { return nil, errors.New("disk on fire") }
+
+func (faulty) Routes(mux *http.ServeMux, _ edition.Host) {
+	mux.HandleFunc("GET /api/ext/plain", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("{}")) })
+	mux.HandleFunc("GET /api/ext/dotdot", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Disposition", `attachment; filename=".."`)
+		_, _ = w.Write([]byte("x"))
+	})
+	mux.HandleFunc("GET /api/ext/traverse", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Disposition", `attachment; filename="../../etc/x"`)
+		_, _ = w.Write([]byte("x"))
+	})
+	mux.HandleFunc("POST /api/ext/fail", func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "nope", http.StatusTeapot)
+	})
+	mux.HandleFunc("POST /api/ext/ok", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+}
+
+// Every failure while recording stops the build with an error that names
+// what failed; a download is never written outside the site.
+func TestBuildFailures(t *testing.T) {
+	boom := errors.New("boom")
+	editFails := func(target string, nth int) func(string, []byte) ([]byte, error) {
+		seen := 0
+		return func(p string, b []byte) ([]byte, error) {
+			if p == target {
+				if seen++; seen == nth {
+					return nil, boom
+				}
+			}
+			return b, nil
+		}
+	}
+	garble := func(target string) func(string, []byte) ([]byte, error) {
+		return func(p string, b []byte) ([]byte, error) {
+			if p == target {
+				return []byte("not json"), nil
+			}
+			return b, nil
+		}
+	}
+	for _, c := range []struct {
+		name string
+		o    Options
+		want string
+	}{
+		{"prepare fails", Options{Prepare: func(*Client) error { return boom }}, "prepare: boom"},
+		{"missing endpoint", Options{Gets: []string{"/api/ext/missing"}}, "GET /api/ext/missing: 404"},
+		{"download without a name", Options{Downloads: []string{"/api/ext/plain"}}, `bad file name ""`},
+		{"download named ..", Options{Downloads: []string{"/api/ext/dotdot"}}, `bad file name ".."`},
+		{"download with a path", Options{Downloads: []string{"/api/ext/traverse"}}, "bad file name"},
+		{"edit fails", Options{Edit: editFails("/api/state", 1)}, "edit /api/state: boom"},
+		{"edit of the log fails", Options{Edit: editFails("/api/logs", 1)}, "edit /api/logs: boom"},
+		{"views list unreadable", Options{Edit: garble("/api/views")}, "invalid character"},
+		{"view unreadable", Options{Edit: garble("/api/views/vms")}, "invalid character"},
+		{"scene refused", Options{Scenes: []Scene{{Method: http.MethodPost, Path: "/api/ext/fail"}}}, "scene POST /api/ext/fail: 418"},
+		{"scene's prepare fails", Options{
+			Scenes: []Scene{{Method: http.MethodPost, Path: "/api/ext/ok"}},
+			Prepare: func() func(*Client) error {
+				n := 0
+				return func(*Client) error { n++; return map[bool]error{true: boom}[n > 1] }
+			}(),
+		}, "prepare: boom"},
+		{"scene's recording fails", Options{
+			Scenes: []Scene{{Method: http.MethodPost, Path: "/api/ext/ok"}},
+			Edit:   editFails("/api/state", 2),
+		}, "scene POST /api/ext/ok: edit /api/state: boom"},
+		// Edit's output goes into the site as JSON: if it isn't, the build
+		// fails rather than writing a broken demo.
+		{"edit returns bad JSON", Options{Edit: garble("/api/overview")}, "MarshalJSON"},
+		{"edit returns bad JSON in a scene", Options{
+			Scenes: []Scene{{Method: http.MethodPost, Path: "/api/ext/ok"}},
+			Edit: func() func(string, []byte) ([]byte, error) {
+				n := 0
+				return func(p string, b []byte) ([]byte, error) {
+					if p == "/api/overview" {
+						if n++; n == 2 {
+							return []byte("not json"), nil
+						}
+					}
+					return b, nil
+				}
+			}(),
+		}, "MarshalJSON"},
+		{"edition assets unreadable", Options{Edition: edition.Edition{Name: "Test", Ext: faulty{broken: true}}}, "disk on fire"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root := t.TempDir()
+			c.o.Out = filepath.Join(root, "site", "demo")
+			c.o.Link = "https://burrowscope.com/"
+			if c.o.Edition.Name == "" {
+				c.o.Edition = edition.Edition{Name: "Test", Ext: faulty{}}
+			}
+			_, err := Build(c.o)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("err = %v, want it to contain %q", err, c.want)
+			}
+			if _, err := os.Stat(filepath.Join(root, "etc")); err == nil {
+				t.Error("a download escaped the site folder")
+			}
+		})
+	}
+}
+
+func TestBuildRefusesAFileAsOut(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(out, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Build(Options{Out: out, Link: "https://burrowscope.com/"}); err == nil {
+		t.Fatal("built over a file")
+	}
+	if b, _ := os.ReadFile(out); string(b) != "keep" {
+		t.Errorf("the file was changed: %q", b)
 	}
 }

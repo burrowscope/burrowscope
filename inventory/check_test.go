@@ -5,6 +5,8 @@ package inventory
 
 import (
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -57,5 +59,45 @@ func TestCheckSources(t *testing.T) {
 	live.MarkImported()
 	if live.Source.Kind != SourceImported || live.Sources[0].Kind != SourceImported || live.Sources[1].Kind != SourceImported {
 		t.Errorf("MarkImported left a live source: %+v", live)
+	}
+}
+
+func TestVersionErrorMessage(t *testing.T) {
+	want := fmt.Sprintf("unsupported scan file version 7 (expected %d)", SchemaVersion)
+	if got := (&Inventory{SchemaVersion: 7}).Check(); got == nil || got.Error() != want {
+		t.Errorf("got %v, want %q", got, want)
+	}
+}
+
+// Every kind of object is checked: one naming an unknown vCenter makes the
+// scan invalid, and one naming a listed vCenter (or none) is fine.
+func TestCheckOriginsOfEveryKind(t *testing.T) {
+	kinds := map[string]func(inv *Inventory, origin string){
+		"VM":         func(inv *Inventory, o string) { inv.VMs = []VM{{Origin: o}} },
+		"host":       func(inv *Inventory, o string) { inv.Hosts = []Host{{Origin: o}} },
+		"cluster":    func(inv *Inventory, o string) { inv.Clusters = []Cluster{{Origin: o}} },
+		"pool":       func(inv *Inventory, o string) { inv.ResourcePools = []ResourcePool{{Origin: o}} },
+		"datastore":  func(inv *Inventory, o string) { inv.Datastores = []Datastore{{Origin: o}} },
+		"switch":     func(inv *Inventory, o string) { inv.DVSwitches = []DVSwitch{{Origin: o}} },
+		"port group": func(inv *Inventory, o string) { inv.DVPortGroups = []DVPortGroup{{Origin: o}} },
+		"license":    func(inv *Inventory, o string) { inv.Licenses = []License{{Origin: o}} },
+		"file":       func(inv *Inventory, o string) { inv.Files = []DatastoreFile{{Origin: o}} },
+	}
+	for name, set := range kinds {
+		for origin, valid := range map[string]bool{"a": true, "vc-b": true, "": true, "c": false} {
+			// Origin falls back to the server when a vCenter has no instance ID.
+			inv := &Inventory{SchemaVersion: SchemaVersion, Sources: []Source{{Server: "vc-a", InstanceID: "a"}, {Server: "vc-b"}}}
+			set(inv, origin)
+			err := inv.Check()
+			if valid && err != nil {
+				t.Errorf("%s from %q: %v", name, origin, err)
+			}
+			if !valid && !errors.Is(err, ErrBadSources) {
+				t.Errorf("%s from unknown %q: %v", name, origin, err)
+			}
+		}
+	}
+	if !strings.Contains(ErrBadSources.Error(), "vCenters") || !strings.Contains(ErrTooLarge.Error(), "larger") {
+		t.Errorf("messages: %q, %q", ErrBadSources, ErrTooLarge)
 	}
 }

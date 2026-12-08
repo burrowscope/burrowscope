@@ -72,7 +72,7 @@ func FormatLimitMB(mb int64) string { return fmtLimitMB(mb) }
 // YesNo formats a flag as Yes or No.
 func YesNo(b bool) string { return yesNo(b) }
 
-// OnOff formats a setting as On or Off.
+// OnOff formats a setting as Enabled or Disabled.
 func OnOff(b bool) string { return onOff(b) }
 
 // JoinOr joins values with commas, or gives a dash for none.

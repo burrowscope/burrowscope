@@ -83,3 +83,16 @@ func TestSincePagesWithoutGaps(t *testing.T) {
 		}
 	}
 }
+
+// Group attributes flatten to dotted keys and empty attributes are
+// dropped, as slog's own text handler does.
+func TestGroupAndEmptyAttrs(t *testing.T) {
+	b := New()
+	log := slog.New(b.Handler(slog.DiscardHandler))
+	log.Info("m", slog.Group("req", "id", 7, slog.Group("peer", "ip", "127.0.0.1")), slog.Attr{}, "empty", "")
+
+	got, _ := b.Since(0, 1)
+	if want := `req.id=7 req.peer.ip=127.0.0.1 empty=""`; len(got) != 1 || got[0].Attrs != want {
+		t.Fatalf("attrs = %+v, want %q", got, want)
+	}
+}

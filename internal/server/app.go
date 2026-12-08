@@ -48,9 +48,9 @@ func (s *Server) handleQuit(w http.ResponseWriter, _ *http.Request) {
 	}
 	s.log.Info("quit requested from the browser")
 	w.WriteHeader(http.StatusAccepted)
-	if f, ok := w.(http.Flusher); ok {
-		f.Flush()
-	}
+	// Through ResponseController: the access log wraps w, and only offers
+	// Unwrap, so a plain http.Flusher check would never flush.
+	_ = http.NewResponseController(w).Flush()
 	go s.onQuit()
 }
 

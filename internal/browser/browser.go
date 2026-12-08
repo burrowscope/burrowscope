@@ -60,6 +60,14 @@ func validate(rawURL string) error {
 // location (macOS, Windows, WSL's rundll32) it is run by absolute path
 // rather than looked up on PATH. xdg-open and wslview live in different
 // places per distribution, so they are still found on PATH.
+// lookPath, osRelease and wslRundll32 are vars so tests can stand in a
+// fake launcher and fake WSL, and never open a real browser.
+var (
+	lookPath    = exec.LookPath
+	osRelease   = "/proc/sys/kernel/osrelease"
+	wslRundll32 = "/mnt/c/Windows/System32/rundll32.exe"
+)
+
 func launcher(goos string) (string, []string, error) {
 	switch goos {
 	case "darwin":
@@ -74,20 +82,19 @@ func launcher(goos string) (string, []string, error) {
 		return root + `\System32\rundll32.exe`, []string{"url.dll,FileProtocolHandler"}, nil
 	}
 	for _, c := range []string{"xdg-open", "wslview"} {
-		if p, err := exec.LookPath(c); err == nil {
+		if p, err := lookPath(c); err == nil {
 			return p, nil, nil
 		}
 	}
 	if isWSL() {
-		const rundll32 = "/mnt/c/Windows/System32/rundll32.exe"
-		if _, err := os.Stat(rundll32); err == nil {
-			return rundll32, []string{"url.dll,FileProtocolHandler"}, nil
+		if _, err := os.Stat(wslRundll32); err == nil {
+			return wslRundll32, []string{"url.dll,FileProtocolHandler"}, nil
 		}
 	}
 	return "", nil, errors.New("browser: no launcher found (install xdg-utils)")
 }
 
 func isWSL() bool {
-	b, err := os.ReadFile("/proc/sys/kernel/osrelease")
+	b, err := os.ReadFile(osRelease)
 	return err == nil && strings.Contains(strings.ToLower(string(b)), "microsoft")
 }
