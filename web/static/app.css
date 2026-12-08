@@ -308,9 +308,12 @@ button.hbar:hover { background: var(--hover); }
 .notice svg { flex: none; margin-top: 1px; }
 .view-body { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
 .table-panel { flex: 999 1 480px; }
-.table-scroll { overflow-x: auto; }
+/* The rows scroll inside the panel, so the header row can stick: a sticky
+   cell sticks to its nearest scroll container, which overflow-x makes this. */
+.table-scroll { overflow: auto; max-height: calc(100vh - 230px); max-height: calc(100dvh - 230px); min-height: 240px; }
+.table-scroll.mini { max-height: none; min-height: 0; }
 table.grid { width: 100%; border-collapse: collapse; font-size: 13.5px; }
-table.grid th { position: sticky; top: 0; background: var(--surface-2); border-bottom: 1px solid var(--line); text-align: left; font-size: 12px; font-weight: 600; color: var(--muted-ink); white-space: nowrap; padding: 0; }
+table.grid th { position: sticky; top: 0; z-index: 1; background: var(--surface-2); border-bottom: 1px solid var(--line); text-align: left; font-size: 12px; font-weight: 600; color: var(--muted-ink); white-space: nowrap; padding: 0; }
 .th-btn { display: inline-flex; align-items: center; gap: 3px; width: 100%; padding: 10px 14px; border: 0; background: transparent; font-weight: 600; color: inherit; cursor: pointer; text-align: left; }
 .th-btn:hover { color: var(--ink); }
 table.grid td { padding: 10px 14px; border-bottom: 1px solid var(--line-soft); white-space: nowrap; max-width: 420px; overflow: hidden; text-overflow: ellipsis; }
@@ -355,6 +358,7 @@ table.grid.mini td { padding: 7px 10px; max-width: 260px; }
   .shell .main { overflow: visible; }
   .side-foot { position: static; margin: 8px 0 0; }
   .log { max-height: 70vh; }
+  .table-scroll { max-height: 70vh; }
   .main { padding: 16px; }
   .topbar { padding: 10px 16px; flex-wrap: wrap; gap: 10px; }
   .topbar .brand > span:last-child { display: none; }

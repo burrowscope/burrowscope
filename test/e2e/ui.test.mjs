@@ -69,6 +69,52 @@ after(async () => {
 
 const token = () => page.evaluate(() => sessionStorage.getItem('burrowscope.token'));
 
+// scrollToBottom scrolls the main area and the table's rows (each may be
+// what scrolls) to the end, as a reader would.
+const scrollToBottom = () => page.evaluate(() => {
+  for (const el of [document.querySelector('main'), document.querySelector('.table-scroll')]) {
+    if (!el) continue;
+    el.scrollTop = el.scrollHeight;
+    el.dispatchEvent(new Event('scroll'));
+  }
+});
+
+// expectConsole removes one expected console error (e.g. a mocked 500).
+function expectConsole(re) {
+  const i = consoleErrors.findIndex((e) => re.test(e));
+  if (i >= 0) consoleErrors.splice(i, 1);
+}
+
+async function closeScan() {
+  await page.click('.topbar .more-btn');
+  await page.click('.menu .mi:has-text("Close scan")');
+  await page.click('dialog.confirm[open] .confirm-ok');
+  await page.waitForSelector('text=Connect to vCenter or ESXi');
+}
+
+// holdView answers the next request for a view only when release() is
+// called, with its first row renamed, as a slow response from before.
+async function holdView(id) {
+  let release;
+  const held = new Promise((r) => { release = r; });
+  let first = true;
+  await page.route('**/api/views/' + id, async (route) => {
+    if (!first) return route.continue();
+    first = false;
+    const res = await route.fetch();
+    const v = await res.json();
+    v.rows[0].cells[0] = { t: 'STALE ROW' };
+    await held;
+    await route.fulfill({ response: res, json: v }).catch(() => {});
+  });
+  return release;
+}
+
+const activeDesc = () => page.evaluate(() => {
+  const a = document.activeElement;
+  return a ? a.className + '|' + a.textContent.trim() : '';
+});
+
 test('the browser is launched with a one-time code, never the token', () => {
   const tok = tokenURL.split('#token=')[1];
   assert.match(launchURL, /^http:\/\/127\.0\.0\.1:\d+\/#boot=[A-Za-z0-9_-]+$/);
@@ -131,6 +177,7 @@ test('demo data lands on Overview with every sidebar group collapsed', async () 
   const expanded = await page.$$eval('.nav-group-btn', (bs) => bs.map((b) => b.getAttribute('aria-expanded')));
   assert.deepEqual(expanded, ['false', 'false', 'false', 'false', 'false', 'false']); // 5 view groups + BurrowScope
   assert.equal((await page.$$('.nav-items:not([hidden]) .nav-item')).length, 0);
+  assert.equal(await page.locator('.source-asof').count(), 0, 'demo data: no "as of this scan" note');
   await page.screenshot({ path: join(artifacts, 'overview.png') });
 });
 
@@ -293,13 +340,13 @@ test('the sidebar foot shows the scan and stays in view; back to top appears', a
   assert.match(await page.textContent('.side-foot .source'), /vcsa01\.demo\.local[\s\S]*Demo data/);
   assert.ok(await page.locator('.to-top').isHidden(), 'back-to-top hidden at the top');
 
-  await page.$eval('main', (m) => { m.scrollTop = m.scrollHeight; m.dispatchEvent(new Event('scroll')); });
+  await scrollToBottom();
   const box = await page.locator('.side-foot').boundingBox();
   const vh = page.viewportSize().height;
   assert.ok(box && box.y >= 0 && box.y + box.height <= vh, 'sidebar foot visible after scrolling: ' + JSON.stringify(box));
   await page.waitForSelector('.to-top:not([hidden])');
   await page.click('.to-top');
-  await page.waitForFunction(() => document.querySelector('main').scrollTop === 0);
+  await page.waitForFunction(() => document.querySelector('main').scrollTop === 0 && document.querySelector('.table-scroll').scrollTop === 0);
   await page.waitForSelector('.to-top', { state: 'hidden' });
 });
 
@@ -363,6 +410,8 @@ test('hostile inventory text renders as text, never markup', async () => {
 
   await page.goto(origin + '/');
   await page.waitForSelector('text=Needs attention');
+  // A saved scan's ages are measured from when it was taken: say so.
+  assert.match(await page.textContent('.side-foot .source .source-asof'), /ages as of this scan/i);
   await page.click('.nav-group-btn:has-text("Compute")');
   await page.click('.nav-item:has-text("Virtual machines")');
   await page.click('table.grid tbody tr.row >> nth=0');
@@ -471,6 +520,384 @@ test('a view that fails to load says so; one gone with its scan goes back to Con
   }
   await page.click('text=Explore with demo data');
   await page.waitForSelector('text=Needs attention');
+});
+
+test('a toast raised while a modal dialog is open shows above it and can be dismissed', async () => {
+  let pending = true;
+  await page.route('**/api/state', async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    if (pending) body.pending = ['files', 'orphans'];
+    await route.fulfill({ response: res, json: body });
+  });
+  try {
+    await page.reload();
+    await page.waitForSelector('.pending-chip');
+    await page.click('.topbar .more-btn');
+    await page.click('.menu .mi:has-text("Close scan")');
+    await page.waitForSelector('dialog.confirm[open]');
+    pending = false;
+    const toast = page.locator('.toast:has-text("Datastore files are ready")');
+    await toast.waitFor({ timeout: 10000 });
+    const onTop = await toast.evaluate((t) => {
+      const r = t.getBoundingClientRect();
+      return t.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    });
+    assert.ok(onTop, 'the toast is above the dialog and hit-testable');
+    await toast.locator('.icon-btn').click({ timeout: 2000 });
+    await toast.waitFor({ state: 'detached' });
+  } finally {
+    await page.unroute('**/api/state');
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('dialog', { state: 'detached' });
+  }
+});
+
+test('re-renders are not announced; the filter result count is', async () => {
+  assert.equal(await page.getAttribute('#app', 'aria-live'), null);
+  await page.evaluate(() => { location.hash = '#/view/vms'; });
+  await page.waitForSelector('.view-head h1:has-text("Virtual machines")');
+  await page.fill('.search input', 'sql');
+  await page.waitForFunction(() => /^3 rows match/.test(document.querySelector('.live-status[role=status]')?.textContent), null, { timeout: 3000 });
+  await page.fill('.search input', '');
+});
+
+test('focus stays on the control after the sidebar, chips and sort header re-render', async () => {
+  await page.click('.nav-home');
+  await page.waitForSelector('text=Needs attention');
+  await page.focus('.nav-group-btn:has-text("Storage")');
+  await page.keyboard.press('Enter');
+  assert.match(await activeDesc(), /^nav-group-btn\|Storage/);
+  assert.equal(await page.getAttribute('.nav-group-btn:has-text("Storage")', 'aria-expanded'), 'true');
+  await page.keyboard.press('Enter');
+  await page.focus('.chip:has-text("Prod-A")');
+  await page.keyboard.press('Enter');
+  assert.match(await activeDesc(), /^chip\|Prod-A$/);
+  await page.click('.chip:has-text("All clusters")');
+  await page.evaluate(() => { location.hash = '#/view/vms'; });
+  await page.waitForSelector('.view-head h1:has-text("Virtual machines")');
+  await page.focus('.th-btn:has-text("vCPU")');
+  await page.keyboard.press('Enter');
+  assert.match(await activeDesc(), /^th-btn\|vCPU$/);
+  assert.equal(await page.getAttribute('th:has(.th-btn:has-text("vCPU"))', 'aria-sort'), 'ascending');
+});
+
+test('rows: one tab stop, arrows move it, Enter focuses the detail heading', async () => {
+  await page.evaluate(() => { location.hash = '#/view/vms'; });
+  await page.waitForSelector('.view-head h1:has-text("Virtual machines")');
+  const stops = page.locator('table.grid tbody tr.row[tabindex="0"]');
+  assert.equal(await stops.count(), 1, 'one row in the tab order');
+  await page.focus('table.grid tbody tr.row[tabindex="0"]');
+  await page.keyboard.press('ArrowDown');
+  const i = await page.evaluate(() => document.activeElement.dataset.i);
+  assert.equal(await stops.count(), 1);
+  assert.equal(await stops.getAttribute('data-i'), i);
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('.detail:not([hidden]) .detail-section');
+  assert.equal(await page.evaluate(() => document.activeElement?.matches('.detail h2')), true, 'focus on the detail heading');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset.i), i);
+});
+
+test('on a phone-sized screen, picking a row scrolls its detail into view', async () => {
+  const size = page.viewportSize();
+  await page.setViewportSize({ width: 600, height: 800 });
+  try {
+    await page.click('table.grid tbody tr.row >> nth=3');
+    await page.waitForSelector('.detail:not([hidden]) .detail-section');
+    await page.waitForFunction(() => { const y = document.querySelector('.detail').getBoundingClientRect().y; return y >= -1 && y < 400; }, null, { timeout: 3000 })
+      .catch(async () => assert.fail('detail not on screen: ' + JSON.stringify(await page.locator('.detail').boundingBox())));
+  } finally {
+    await page.keyboard.press('Escape');
+    await page.setViewportSize(size);
+  }
+});
+
+test('a long view: Show more keeps focus in the table; text sorts after numbers both ways', async () => {
+  await page.route('**/api/views/datastores', async (route) => {
+    const res = await route.fetch();
+    const v = await res.json();
+    const base = v.rows[0];
+    v.rows = Array.from({ length: 700 }, (_, i) => ({ ...base, cells: base.cells.map((c, j) => (j === 0 ? { t: 'ds-' + i }
+      : j === 1 ? (i % 3 ? { t: String(i), n: i } : { t: 'n/a' }) : c)) }));
+    await route.fulfill({ response: res, json: v });
+  });
+  try {
+    await page.evaluate(() => { location.hash = '#/view/datastores'; });
+    await page.waitForSelector('table.grid tbody tr.row');
+    const col = () => page.$$eval('table.grid tbody tr.row', (rs) => rs.map((r) => r.cells[1].textContent));
+    const numeric = (list) => list.filter((t) => t !== 'n/a').map(Number);
+    await page.click('.th-btn >> nth=1');
+    let got = await col();
+    let nums = numeric(got);
+    assert.deepEqual(got.slice(nums.length), Array(got.length - nums.length).fill('n/a'), 'text last when ascending');
+    assert.deepEqual(nums, [...nums].sort((a, b) => a - b));
+    await page.click('.th-btn >> nth=1');
+    got = await col();
+    nums = numeric(got);
+    assert.deepEqual(got.slice(nums.length), Array(got.length - nums.length).fill('n/a'), 'text last when descending');
+    assert.deepEqual(nums, [...nums].sort((a, b) => b - a));
+
+    await page.focus('.table-foot .link-btn');
+    await page.keyboard.press('Enter');
+    assert.equal(await page.locator('table.grid tbody tr.row').count(), 700);
+    assert.equal(await page.evaluate(() => [...document.querySelectorAll('table.grid tbody tr.row')].indexOf(document.activeElement)), 500,
+      'focus on the first new row');
+  } finally {
+    await page.unroute('**/api/views/datastores');
+  }
+});
+
+test('the table header stays in view while the rows scroll', async () => {
+  await page.evaluate(() => { location.hash = '#/view/vms'; });
+  await page.waitForSelector('.view-head h1:has-text("Virtual machines")');
+  const stuck = await page.evaluate(() => {
+    let el = document.querySelector('table.grid tbody').parentElement;
+    while (el && !(el.scrollHeight > el.clientHeight && /auto|scroll/.test(getComputedStyle(el).overflowY))) el = el.parentElement;
+    el.scrollTop = 400;
+    const th = document.querySelector('table.grid thead th');
+    const r = th.getBoundingClientRect();
+    const ok = th.contains(document.elementFromPoint(r.x + 5, r.y + r.height / 2));
+    el.scrollTop = 0;
+    return ok;
+  });
+  assert.ok(stuck, 'header visible after scrolling 400px of rows');
+});
+
+test('Back to top jumps without animation when reduced motion is asked for', async () => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  try {
+    await scrollToBottom();
+    await page.waitForSelector('.to-top:not([hidden])');
+    const top = await page.evaluate(() => {
+      document.querySelector('.to-top').click();
+      return document.querySelector('main').scrollTop + document.querySelector('.table-scroll').scrollTop;
+    });
+    assert.equal(top, 0);
+  } finally {
+    await page.emulateMedia({ reducedMotion: null });
+  }
+});
+
+test('after a menu action, focus goes back to the menu button', async () => {
+  await page.click('.topbar .more-btn');
+  await page.click('.menu .mi:has-text("Schedules…")');
+  await page.waitForSelector('dialog[open] #pro-title');
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('dialog', { state: 'detached' });
+  assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('more-btn')), true);
+});
+
+test('Export to Excel runs once while its download is on the way', async () => {
+  let n = 0;
+  await page.route('**/api/export/xlsx', async (route) => {
+    n++;
+    await new Promise((r) => setTimeout(r, 500));
+    await route.continue();
+  });
+  try {
+    const dl = page.waitForEvent('download');
+    await page.click('.btn-split > .btn-primary');
+    await page.click('.btn-split > .btn-primary');
+    await dl;
+    await page.waitForTimeout(700);
+    assert.equal(n, 1);
+  } finally {
+    await page.unroute('**/api/export/xlsx');
+  }
+});
+
+test('the live log at its cap trims old lines in place and stays where the reader is', async () => {
+  let calls = 0, seq = 1e6;
+  const entry = (i) => ({ time: new Date(Date.UTC(2026, 0, 1) + i).toISOString(), level: 'INFO', msg: 'line ' + i, attrs: '' });
+  await page.route('**/api/logs?**', async (route) => {
+    const k = calls++ < 6 ? 1000 : 10;
+    const entries = Array.from({ length: k }, () => entry(++seq));
+    await route.fulfill({ json: { entries, last: seq } });
+  });
+  try {
+    await page.evaluate(() => { location.hash = '#/logs'; });
+    await waitFor(() => calls >= 7, 'the log to fill');
+    await page.waitForFunction(() => document.querySelectorAll('.log-row').length >= 4990);
+    await page.evaluate(() => {
+      const list = document.querySelector('.log');
+      window.marked = list.querySelectorAll('.log-row')[2500];
+      list.scrollTop = 0;
+    });
+    const at = calls;
+    await waitFor(() => calls >= at + 2, 'two more polls');
+    await page.waitForTimeout(200);
+    const r = await page.evaluate(() => ({
+      kept: window.marked.isConnected,
+      top: document.querySelector('.log').scrollTop,
+      rows: document.querySelectorAll('.log-row').length,
+      last: document.querySelector('.log-row:last-child .log-msg').textContent,
+    }));
+    assert.ok(r.kept, 'rows kept, not rebuilt');
+    assert.ok(r.top < 100, 'the reader stays at the top: ' + r.top);
+    assert.ok(r.rows <= 5000, r.rows + ' rows');
+    assert.equal(r.last, 'line ' + seq);
+    const tz = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
+    assert.ok((await page.textContent('.view-head')).includes(tz), 'the log says which time zone its times are in');
+  } finally {
+    await page.unroute('**/api/logs?**');
+    await page.click('.nav-home');
+    await page.waitForSelector('text=Needs attention');
+  }
+});
+
+test('the datastore-files watch survives a failed poll', async () => {
+  let pending = true, fail = 0;
+  await page.route('**/api/state', async (route) => {
+    if (fail > 0) {
+      fail--;
+      return route.fulfill({ status: 500, json: { error: 'blip' } });
+    }
+    const res = await route.fetch();
+    const body = await res.json();
+    if (pending) body.pending = ['files', 'orphans'];
+    await route.fulfill({ response: res, json: body });
+  });
+  try {
+    await page.reload();
+    await page.waitForSelector('.pending-chip');
+    fail = 1;
+    await waitFor(() => fail === 0, 'a failed poll');
+    pending = false;
+    await page.waitForSelector('text=Datastore files are ready', { timeout: 15000 });
+    assert.equal(await page.locator('.toast:has-text("blip")').count(), 0);
+  } finally {
+    await page.unroute('**/api/state');
+    expectConsole(/status of 500/);
+  }
+});
+
+test('a scan closed while the watch runs goes back to Connect', async () => {
+  let loaded = true;
+  await page.route('**/api/state', async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    body.pending = ['files', 'orphans'];
+    if (!loaded) body.loaded = false;
+    await route.fulfill({ response: res, json: body });
+  });
+  try {
+    await page.reload();
+    await page.waitForSelector('.pending-chip');
+    loaded = false;
+    await page.waitForSelector('text=Connect to vCenter or ESXi', { timeout: 10000 });
+  } finally {
+    await page.unroute('**/api/state');
+  }
+  await page.reload();
+  await page.waitForSelector('text=Needs attention');
+});
+
+test('a view that arrives after Close does not break the page', async () => {
+  const release = await holdView('hosts');
+  try {
+    await page.evaluate(() => { location.hash = '#/view/hosts'; });
+    await page.waitForSelector('.main .loading');
+    await closeScan();
+    const before = consoleErrors.length;
+    release();
+    await page.waitForTimeout(300);
+    assert.deepEqual(consoleErrors.slice(before), []);
+    assert.ok(await page.isVisible('text=Connect to vCenter or ESXi'));
+  } finally {
+    release();
+    await page.unroute('**/api/views/hosts');
+  }
+  await page.click('text=Explore with demo data');
+  await page.waitForSelector('text=Needs attention');
+});
+
+test('a slow view from the previous report is not cached for the next one', async () => {
+  const release = await holdView('hosts');
+  try {
+    await page.evaluate(() => { location.hash = '#/view/hosts'; });
+    await page.waitForSelector('.main .loading');
+    await closeScan();
+    await page.click('text=Explore with demo data');
+    await page.waitForSelector('text=Needs attention');
+    release();
+    await page.waitForTimeout(300);
+    await page.evaluate(() => { location.hash = '#/view/hosts'; });
+    await page.waitForSelector('table.grid tbody tr.row');
+    assert.equal(await page.locator('text=STALE ROW').count(), 0);
+  } finally {
+    release();
+    await page.unroute('**/api/views/hosts');
+  }
+});
+
+test('Connect runs once: the button is disabled and the page inert while it runs', async () => {
+  await closeScan();
+  let release;
+  const held = new Promise((r) => { release = r; });
+  let sent = 0;
+  await page.route('**/api/connect', async (route) => {
+    sent++;
+    await held;
+    await route.fulfill({ status: 502, json: { error: 'stop here' } });
+  });
+  const submit = page.locator('button:has-text("Connect and scan")');
+  try {
+    await page.fill('#f-server', 'vcsa.lab');
+    await page.fill('#f-user', 'ro@vsphere.local');
+    await page.focus('#f-pass');
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('.overlay');
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(200);
+    assert.equal(sent, 1, 'one connect');
+    assert.equal(await page.evaluate(() => document.getElementById('app').inert), true, 'page inert while busy');
+    assert.equal(await submit.isDisabled(), true);
+    release();
+    await page.waitForSelector('.toast:has-text("stop here")');
+    assert.equal(await page.evaluate(() => document.getElementById('app').inert), false);
+    assert.equal(await submit.isDisabled(), false);
+  } finally {
+    release();
+    await page.unroute('**/api/connect');
+    while (consoleErrors.some((e) => /status of 502/.test(e))) expectConsole(/status of 502/);
+  }
+  await page.click('.toast .icon-btn');
+  await page.click('text=Explore with demo data');
+  await page.waitForSelector('text=Needs attention');
+});
+
+test('a failed start after signing in re-enables Sign in and says why', async () => {
+  const ctx = await browser.newContext();
+  const p = await ctx.newPage();
+  try {
+    await p.route('**/api/auth', (r) => r.fulfill({ json: { mode: 'login', edition: 'Free' } }));
+    await p.route('**/api/login', (r) => r.fulfill({ json: { token: 'x'.repeat(40) } }));
+    await p.route('**/api/state', (r) => r.fulfill({ status: 500, json: { error: 'state is broken' } }));
+    await p.goto(origin + '/');
+    await p.fill('#l-user', 'someone');
+    await p.fill('#l-pass', 'secret');
+    await p.click('button:has-text("Sign in")');
+    await p.waitForSelector('.notice:has-text("state is broken")', { timeout: 5000 });
+    assert.equal(await p.locator('button:has-text("Sign in")').isDisabled(), false);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('a failed startup offers Retry instead of a blank page', async () => {
+  const ctx = await browser.newContext();
+  const p = await ctx.newPage();
+  try {
+    await p.route('**/api/auth', (r) => r.abort());
+    await p.goto(origin + '/');
+    await p.waitForSelector('button:has-text("Retry")', { timeout: 5000 });
+    await p.unroute('**/api/auth');
+    await p.click('button:has-text("Retry")');
+    await p.waitForSelector('text=Open BurrowScope from its terminal link');
+  } finally {
+    await ctx.close();
+  }
 });
 
 test('no console errors, page errors or dialogs so far', () => {

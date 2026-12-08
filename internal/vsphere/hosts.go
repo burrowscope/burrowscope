@@ -36,7 +36,7 @@ func (col *collector) collectHosts(ctx context.Context) error {
 
 func (col *collector) host(hs *mo.HostSystem) inventory.Host {
 	h := inventory.Host{
-		Name: hs.Name, MoRef: hs.Self.Value, Cluster: col.clusters[hs.Self.Value],
+		Name: hs.Name, MoRef: hs.Self.Value, Cluster: col.clusters[hs.Self.Value], ClusterMoRef: col.clusterRefs[hs.Self.Value],
 		ConnectionState: string(hs.Runtime.ConnectionState), PowerState: string(hs.Runtime.PowerState),
 		InMaintenance: hs.Runtime.InMaintenanceMode, BootTime: derefTime(hs.Runtime.BootTime), VMCount: len(hs.Vm),
 		CPUUsageMHz: int64(hs.Summary.QuickStats.OverallCpuUsage), MemUsageMB: int64(hs.Summary.QuickStats.OverallMemoryUsage),

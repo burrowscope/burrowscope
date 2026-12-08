@@ -20,6 +20,10 @@
 .demo-link { flex: none; color: var(--side-tab-active); font-weight: 600; text-decoration: none; }
 .demo-link:hover { text-decoration: underline; }
 @media (max-width: 600px) { .demo-muted { display: none; } }
+/* Keep the banner off the app's footer (Quit, theme): the page ends above it. */
+#app { padding-bottom: 64px; }
+.shell { height: calc(100vh - 64px); height: calc(100dvh - 64px); }
+@media (max-width: 720px) { .shell { height: auto; } }
 .demo-file { max-width: 560px; margin: 15vh auto 0; padding: 0 16px; }
 .demo-file h1 { font-size: 22px; margin-bottom: 10px; }
 .demo-file p { color: var(--muted); }

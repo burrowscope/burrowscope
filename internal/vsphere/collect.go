@@ -34,12 +34,14 @@ type collector struct {
 	inv      *inventory.Inventory
 	entities map[types.ManagedObjectReference]entity
 	clusters map[string]string // host moref value -> cluster name
-	dsNames  map[string]string // datastore moref value -> name
-	lunDS    map[string]string // LUN canonical name -> datastore name
-	dvsNames map[string]string // DVS moref value -> name
-	dvpgName map[string]string // DV port group key -> name
-	pools    map[string]string // pool moref value -> path
-	browse   []dsBrowse        // datastores to list files on
+	// clusterRefs is host moref value -> cluster moref value.
+	clusterRefs map[string]string
+	dsNames     map[string]string // datastore moref value -> name
+	lunDS       map[string]string // LUN canonical name -> datastore name
+	dvsNames    map[string]string // DVS moref value -> name
+	dvpgName    map[string]string // DV port group key -> name
+	pools       map[string]string // pool moref value -> path
+	browse      []dsBrowse        // datastores to list files on
 	// referenced holds every "[ds] path" a VM or template uses, from
 	// layoutEx plus config, so unreferenced files can be called orphans.
 	referenced map[string]bool
@@ -81,7 +83,7 @@ func (s *Session) Collect(ctx context.Context, log *slog.Logger) (*inventory.Inv
 			},
 		},
 		entities: map[types.ManagedObjectReference]entity{},
-		clusters: map[string]string{},
+		clusters: map[string]string{}, clusterRefs: map[string]string{},
 		dsNames:  map[string]string{},
 		lunDS:    map[string]string{},
 		dvsNames: map[string]string{},
@@ -164,6 +166,7 @@ func (col *collector) collectEntities(ctx context.Context) error {
 	for ref, e := range col.entities {
 		if ref.Type == "HostSystem" && e.parent != nil && e.parent.Type == "ClusterComputeResource" {
 			col.clusters[ref.Value] = col.entities[*e.parent].name
+			col.clusterRefs[ref.Value] = e.parent.Value
 		}
 	}
 	return nil

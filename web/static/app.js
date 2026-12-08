@@ -22,6 +22,7 @@ const FINGERPRINT_RE = /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/;
 const THEME_KEY = 'burrowscope.theme';
 const THEMES = ['system', 'light', 'dark'];
 const PENDING_POLL_MS = 3000;
+const PENDING_TRIES = 4; // failed polls in a row before the watch gives up
 const HEARTBEAT_MS = 30000; // without a terminal, BurrowScope quits when these stop
 const LOG_POLL_MS = 1500;
 const LOG_KEEP = 5000;
@@ -82,7 +83,9 @@ const logs = { entries: [], last: 0, min: 'DEBUG', paused: false, timer: null, b
 
 // ---------- startup ----------
 
-async function start() {
+// start opens the app. rethrow: let the caller show the error (the
+// sign-in form does); otherwise a failure shows a Retry screen.
+async function start(rethrow = false) {
   try {
     const auth = await authInfo();
     mode = auth.mode;
@@ -95,13 +98,28 @@ async function start() {
     document.title = productName(); // e.g. "BurrowScope Pro" in the browser tab
     await loadEdition(state.info.edition);
     if (state.info.loaded) {
-      await openReport();
+      await openReport({ keepRoute: true });
     } else {
       renderConnect();
     }
   } catch (err) {
-    handleError(err);
+    if (rethrow) throw err;
+    if (err instanceof AuthError) return handleError(err);
+    renderStartFailed(err);
   }
+}
+
+// renderStartFailed replaces a blank page when BurrowScope can't be reached.
+function renderStartFailed(err) {
+  shell = null;
+  mount(root,
+    h('div', { class: 'center-screen' },
+      h('section', { class: 'card narrow stack-16' },
+        brand(),
+        h('h1', {}, 'BurrowScope could not start'),
+        h('p', { class: 'notice', role: 'alert' }, err.message || String(err)),
+        h('p', { class: 'muted' }, 'Check that BurrowScope is still running, then try again.'),
+        h('button', { type: 'button', class: 'btn btn-primary', onclick: () => start() }, 'Retry'))));
 }
 
 // loadEdition imports the edition's own modules, which register their
@@ -171,19 +189,30 @@ function go(id) {
   }
 }
 
-/** Load overview + view list and show the app, always starting on Overview. */
-async function openReport() {
+/**
+ * Load overview + view list and show the app, starting on Overview, or on
+ * the page in the address bar when keepRoute (a deep link at startup).
+ */
+async function openReport({ keepRoute = false } = {}) {
   const [overview, views] = await Promise.all([api.overview(), api.views()]);
   state.overview = overview;
   state.views = views;
-  state.cache.clear();
+  clearCache();
   state.openGroups.clear();
   state.navQuery = '';
   state.dashCluster = ''; // a cluster of the last scan may not be in this one
-  state.route = { name: 'overview' };
-  history.replaceState(null, '', location.pathname + '#/overview');
+  state.route = keepRoute ? parseRoute() : { name: 'overview' };
+  if (state.route.name === 'overview') history.replaceState(null, '', location.pathname + '#/overview');
   renderApp();
   watchPending();
+}
+
+// cacheGen changes whenever cached views go stale, so a view requested
+// before that isn't cached after it.
+let cacheGen = 0;
+function clearCache() {
+  state.cache.clear();
+  cacheGen++;
 }
 
 const isPending = (id) => !!state.info?.pending?.includes(id);
@@ -195,20 +224,30 @@ function watchPending() {
   pendingTimer = null;
   if (!state.info?.pending?.length) return;
   const was = state.info.pending;
+  let fails = 0;
+  let nextAt = 0; // after a failed poll, wait longer before the next one
   const timer = setInterval(async () => {
-    if (polling) return; // a slow poll is still out: don't finish twice
+    if (polling || Date.now() < nextAt) return; // a slow poll is still out: don't finish twice
     polling = true;
     try {
       const info = await api.state();
       if (pendingTimer !== timer) return; // stopped or restarted meanwhile
-      if (!shell || !info.loaded) return stopWatching();
+      fails = 0;
+      if (!shell) return stopWatching();
+      if (!info.loaded) {
+        stopWatching();
+        state.info = info;
+        return renderConnect();
+      }
       if (info.pending?.length) return;
       stopWatching();
       state.info = info;
       const [overview, views] = await Promise.all([api.overview(), api.views()]);
+      if (!shell) return;
       state.overview = overview;
       state.views = views;
       for (const id of was) state.cache.delete(id);
+      cacheGen++;
       shell.pending?.remove();
       const route = state.route;
       if (route.name === 'overview' || was.includes(route.id)) onRoute();
@@ -218,8 +257,19 @@ function watchPending() {
         ? 'Datastore files could not be listed. Open Datastore files to see why.'
         : 'Datastore files are ready. See Datastore files and Orphaned files.');
     } catch (err) {
-      stopWatching();
-      handleError(err);
+      if (err.status === 409 && shell) { // the scan is gone
+        stopWatching();
+        return renderConnect();
+      }
+      if (pendingTimer !== timer) { // done polling: this was loading the result
+        if (shell) handleError(err);
+        return;
+      }
+      if (err instanceof AuthError || ++fails >= PENDING_TRIES) {
+        stopWatching();
+        return handleError(err);
+      }
+      nextAt = Date.now() + PENDING_POLL_MS * 2 ** fails;
     } finally {
       polling = false;
     }
@@ -239,23 +289,36 @@ function handleError(err) {
 
 // ---------- shared UI ----------
 
+// layer is where toasts and the busy overlay go: the topmost open modal
+// dialog, if any, since showModal() makes everything outside it inert and
+// draws it on top.
+function layer() {
+  return [...document.querySelectorAll('dialog')].filter((d) => d.matches(':modal')).pop() || document.body;
+}
+
 function toast(message) {
   document.querySelector('.toast')?.remove();
   const el = h('div', { class: 'toast', role: 'alert' },
     h('span', {}, message),
     h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Dismiss', onclick: () => el.remove() }, icon('close')));
-  document.body.append(el);
+  layer().append(el);
   setTimeout(() => el.remove(), 12000);
 }
 
+// busy shows a message over the page while fn runs. The page (or the
+// dialog's content) is inert meanwhile, so the keyboard can't act behind it.
 async function busy(message, fn) {
   const overlay = h('div', { class: 'overlay', role: 'status' },
     h('div', { class: 'overlay-card' }, h('span', { class: 'spinner', 'aria-hidden': 'true' }), h('span', {}, message)));
-  document.body.append(overlay);
+  const host = layer();
+  const blocked = (host === document.body ? [root] : [...host.children]).filter((el) => !el.inert);
+  for (const el of blocked) el.inert = true;
+  host.append(overlay);
   try {
     return await fn();
   } finally {
     overlay.remove();
+    for (const el of blocked) el.inert = false;
   }
 }
 
@@ -306,7 +369,7 @@ function menuButton({ class: cls, label, content, items }) {
       if (it.sep) return h('div', { class: 'menu-sep', role: 'separator' });
       if (it.header) return h('div', { class: 'menu-h' }, it.header);
       return h('button', { type: 'button', class: 'mi' + (it.pro ? ' is-pro' : ''), role: 'menuitem', tabindex: '-1',
-        onclick: () => { close(); it.run?.(); } },
+        onclick: () => { close(true); it.run?.(); } },
       it.icon ? icon(it.icon) : null,
       h('span', { class: 'mi-text' }, it.label, it.sub ? h('span', { class: 'mi-sub' }, it.sub) : null),
       it.pro ? h('span', { class: 'pro-tag' }, 'Pro') : null);
@@ -480,7 +543,7 @@ function renderLogin(message) {
     try {
       await login(user.value.trim(), pass.value);
       pass.value = '';
-      await start();
+      await start(true);
     } catch (err) {
       pass.value = '';
       error.hidden = false;
@@ -561,6 +624,8 @@ function renderConnect() {
     username.value = last.username;
   }
 
+  const submit = h('button', { type: 'submit', class: 'btn btn-primary btn-lg' }, 'Connect and scan');
+
   function onSubmit(e) {
     e.preventDefault();
     const s = server.value.trim();
@@ -569,6 +634,8 @@ function renderConnect() {
   }
 
   async function connect(creds) {
+    if (submit.disabled) return; // one connect at a time
+    submit.disabled = true;
     try {
       await busy('Connecting to ' + creds.server + ' and scanning. Large environments can take a few minutes…', () => api.connect(creds));
       password.value = '';
@@ -578,6 +645,8 @@ function renderConnect() {
     } catch (err) {
       if (FINGERPRINT_RE.test(err.certificate?.fingerprint)) return showTrust(creds, err.certificate, err.message);
       handleError(err);
+    } finally {
+      submit.disabled = false;
     }
   }
 
@@ -647,7 +716,7 @@ function renderConnect() {
           h('label', { class: 'field', for: 'f-server' }, 'Server', server),
           h('label', { class: 'field', for: 'f-user' }, 'Username', username),
           h('label', { class: 'field', for: 'f-pass' }, 'Password', password),
-          h('button', { type: 'submit', class: 'btn btn-primary btn-lg' }, 'Connect and scan')),
+          submit),
         h('div', { class: 'divider' }, h('span', {}, 'or')),
         h('div', { class: 'stack-8' },
           h('button', { type: 'button', class: 'btn btn-lg btn-block', onclick: () => fileInput.click() }, icon('upload'), 'Open a saved scan (.json)'),
@@ -674,7 +743,11 @@ function renderApp() {
     oninput: (e) => {
       state.query = e.target.value;
       state.limit = ROW_PAGE;
-      if (state.route.name === 'logs') renderLogList(); else renderTable();
+      if (state.route.name === 'logs') return renderLogList();
+      renderTable();
+      // Only the count is announced, not the re-rendered table.
+      const n = state.current && state.query.trim() ? visibleRows(state.current).length : null;
+      shell.status.textContent = n == null ? '' : n + (n === 1 ? ' row matches' : ' rows match');
     },
   });
   const navSearch = h('input', {
@@ -691,7 +764,16 @@ function renderApp() {
     ...extra.filter((a) => a.place === place && !a.node).map((a) => ({ label: a.label, sub: a.sub, icon: a.icon, run: () => a.run?.() })),
     ...missing.filter((f) => f.place === place).map((f) => ({ label: f.label, sub: f.sub, icon: f.icon, pro: true, run: () => proDialog(f) })),
   ];
-  const exportXLSX = () => run(() => download('/api/export/xlsx'));
+  let exporting = false; // a second click while the workbook downloads does nothing
+  const exportXLSX = async () => {
+    if (exporting) return;
+    exporting = true;
+    try {
+      await run(() => download('/api/export/xlsx'));
+    } finally {
+      exporting = false;
+    }
+  };
   const exportMenu = menuButton({
     class: 'btn btn-primary split-caret', label: 'More ways to export', content: icon('caret', 16),
     items: () => [
@@ -738,11 +820,14 @@ function renderApp() {
   // What is loaded, pinned to the bottom of the sidebar so it is always in view.
   const source = h('div', { class: 'source', title: src.fullName || '' },
     h('span', { class: 'source-server' }, h('span', { class: 'dot ' + (src.kind === 'live' ? 'd-ok' : 'd-info') }), h('span', { class: 'mono' }, src.server)),
-    h('span', { class: 'source-meta' }, kindLabel + ' · ' + (state.overview.collectedAt || '')));
+    h('span', { class: 'source-meta' }, kindLabel + ' · ' + (state.overview.collectedAt || '')),
+    // Ages (snapshots, uptimes, license expiry) are measured from the scan.
+    src.kind !== 'live' && src.kind !== 'demo' ? h('span', { class: 'source-meta source-asof' }, 'Ages as of this scan') : null);
   const toTop = h('button', { type: 'button', class: 'to-top', 'aria-label': 'Back to top', title: 'Back to top', hidden: true, onclick: scrollToTop }, icon('top'));
   main.addEventListener('scroll', onScroll, { passive: true });
 
-  shell = { filter, filterBox, nav, main, pending, toTop };
+  const status = h('div', { class: 'visually-hidden live-status', role: 'status' });
+  shell = { filter, filterBox, nav, main, pending, toTop, status };
   mount(root,
     h('div', { class: 'shell' },
       // Focus only: following #main would change the hash, and routing
@@ -761,21 +846,28 @@ function renderApp() {
           h('div', { class: 'side-foot' }, pending, source)),
         main),
       footer(),
-      toTop));
+      toTop,
+      status));
   renderNav();
   onRoute();
 }
 
-// The main area scrolls on its own; on narrow screens the whole page does.
-const scrolled = () => Math.max(shell?.main.scrollTop || 0, window.scrollY);
+// The main area and a table's rows scroll on their own; on narrow screens
+// the whole page does.
+const tableScroll = () => shell?.tableArea?.querySelector('.table-scroll');
+const scrolled = () => Math.max(shell?.main.scrollTop || 0, tableScroll()?.scrollTop || 0, window.scrollY);
 
 function onScroll() {
   if (shell) shell.toTop.hidden = scrolled() < 600;
 }
 
+const motion = () => (matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth');
+
 function scrollToTop() {
-  shell?.main.scrollTo({ top: 0, behavior: 'smooth' });
-  window.scrollTo({ top: 0, behavior: 'smooth' });
+  const behavior = motion();
+  tableScroll()?.scrollTo({ top: 0, behavior });
+  shell?.main.scrollTo({ top: 0, behavior });
+  window.scrollTo({ top: 0, behavior });
 }
 
 window.addEventListener('scroll', onScroll, { passive: true });
@@ -841,7 +933,7 @@ function renderNav() {
     const open = q !== '' || state.openGroups.has(g);
     const id = 'grp-' + g.toLowerCase().replace(/[^a-z]+/g, '-');
     const header = h('button', {
-      type: 'button', class: 'nav-group-btn', 'aria-expanded': String(open), 'aria-controls': id,
+      type: 'button', class: 'nav-group-btn', 'aria-expanded': String(open), 'aria-controls': id, 'data-group': g,
       onclick: () => {
         if (state.openGroups.has(g)) state.openGroups.delete(g); else state.openGroups.add(g);
         renderNav();
@@ -850,11 +942,18 @@ function renderNav() {
     const body = h('div', { class: 'nav-items', id, hidden: !open },
       list.map((v) => h('button', {
         type: 'button', class: 'nav-item' + (v.id === active ? ' is-active' : ''), 'aria-current': v.id === active ? 'page' : 'false',
-        onclick: v.go,
+        'data-view': v.id, onclick: v.go,
       }, h('span', { class: 'nav-label' }, v.label), h('span', { class: 'nav-tab' }, v.tab))));
     return h('div', { class: 'nav-group' }, header, body);
   });
+  // Re-rendering replaces the focused button: focus its replacement.
+  const had = shell.nav.contains(document.activeElement) ? document.activeElement : null;
   mount(shell.nav, groups.filter(Boolean).length ? groups : h('p', { class: 'nav-empty' }, 'No views match.'));
+  if (had) {
+    const same = [...shell.nav.querySelectorAll('button')].find((b) => b.className.split(' ')[0] === had.className.split(' ')[0] &&
+      (b.dataset.group ?? b.dataset.view) === (had.dataset.group ?? had.dataset.view));
+    same?.focus();
+  }
 }
 
 // ---------- live log ----------
@@ -898,7 +997,8 @@ function renderLogs() {
       h('div', { class: 'stack-6' },
         h('div', { class: 'muted small' }, APP_GROUP),
         h('h1', {}, 'Live log'),
-        h('p', { class: 'muted desc' }, 'What BurrowScope is doing right now, newest at the bottom. Shows everything, including verbose debug detail, unless you raise the level.')),
+        h('p', { class: 'muted desc' }, 'What BurrowScope is doing right now, newest at the bottom. Shows everything, including verbose debug detail, unless you raise the level. ' +
+          'Times are in this browser’s time zone (' + Intl.DateTimeFormat().resolvedOptions().timeZone + ').')),
       h('div', { class: 'actions' }, levels, pause)),
     h('section', { class: 'panel log-panel' }, list));
   renderLogList();
@@ -961,13 +1061,17 @@ function stopLogs() {
 const logShown = (e, q) => LOG_LEVELS.indexOf(e.level) >= LOG_LEVELS.indexOf(logs.min) &&
   (!q || (e.msg + ' ' + e.attrs).toLowerCase().includes(q));
 
+const logEls = new WeakMap(); // entry -> its row on screen, to trim old rows in place
+
 function logRow(e) {
   const t = new Date(e.time);
   const time = Number.isNaN(t.getTime()) ? '' : t.toLocaleTimeString([], { hour12: false }) + '.' + String(t.getMilliseconds()).padStart(3, '0');
-  return h('div', { class: 'log-row' },
+  const row = h('div', { class: 'log-row' },
     h('span', { class: 'log-time mono' }, time),
     pill(e.level, LOG_TONES[e.level] || 'muted'),
     h('span', { class: 'log-text' }, h('span', { class: 'log-msg' }, e.msg), e.attrs ? h('span', { class: 'log-attrs mono' }, e.attrs) : null));
+  logEls.set(e, row);
+  return row;
 }
 
 function renderLogList() {
@@ -991,13 +1095,13 @@ async function pollLogs() {
     more = res.entries.length >= LOG_PAGE;
     logs.last = res.last;
     logs.entries.push(...res.entries);
-    const dropped = Math.max(0, logs.entries.length - LOG_KEEP);
-    logs.entries.splice(0, dropped);
+    const dropped = logs.entries.splice(0, Math.max(0, logs.entries.length - LOG_KEEP));
     const list = shell?.logList;
     if (!list) return;
-    if (dropped || list.querySelector('.empty')) return renderLogList();
+    if (list.querySelector('.empty')) return renderLogList();
     // Follow new lines only if the reader is already at the bottom.
     const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 40;
+    for (const e of dropped) logEls.get(e)?.remove();
     const q = state.query.trim().toLowerCase();
     for (const e of res.entries) if (logShown(e, q)) list.append(logRow(e));
     if (atBottom) list.scrollTop = list.scrollHeight;
@@ -1044,10 +1148,11 @@ async function onRoute() {
   let view = state.cache.get(route.id);
   if (!view) {
     mount(shell.main, h('p', { class: 'muted loading' }, h('span', { class: 'spinner', 'aria-hidden': 'true' }), 'Loading ' + summary.label + '…'));
+    const gen = cacheGen;
     try {
       view = await api.view(route.id);
     } catch (err) {
-      if (state.route !== route) return;
+      if (state.route !== route || !shell) return;
       // 409: the scan is gone (in network mode, another user closed it);
       // checked the way watchPending does, then back to Connect.
       if (err.status === 409) {
@@ -1062,14 +1167,15 @@ async function onRoute() {
         }
       }
       if (err instanceof AuthError) return handleError(err);
+      if (!shell) return;
       mount(shell.main, h('h1', {}, summary.label), h('p', { class: 'empty', role: 'alert' }, 'Could not load this view: ' + (err.message || String(err))));
       return;
     }
     // Precompute lowercase search text per row once per view.
     view.search = view.rows.map((r) => r.cells.map((c) => c.t).join('\u0001').toLowerCase());
-    state.cache.set(route.id, view);
+    if (gen === cacheGen) state.cache.set(route.id, view); // not from a report replaced meanwhile
   }
-  if (state.route !== route) return; // user navigated away while loading
+  if (state.route !== route || !shell) return; // navigated away or closed while loading
   state.current = view;
   renderView();
   shell.main.focus({ preventScroll: true });
@@ -1173,9 +1279,13 @@ function renderCapacity(box, ov) {
   const pick = (ov.clusters || []).some((c) => c.name === state.dashCluster) ? state.dashCluster : '';
   const clusters = (ov.clusters || []).filter((c) => !pick || c.name === pick);
   const hosts = (ov.dashboard.hostLoad || []).filter((hl) => !pick || hl.cluster === pick);
-  const chips = ['', ...(ov.clusters || []).map((c) => c.name)].map((name) => h('button', {
+  const chips = ['', ...(ov.clusters || []).map((c) => c.name)].map((name, i) => h('button', {
     type: 'button', class: 'chip', 'aria-pressed': String(name === pick),
-    onclick: () => { state.dashCluster = name; renderCapacity(box, ov); },
+    onclick: () => {
+      state.dashCluster = name;
+      renderCapacity(box, ov);
+      box.querySelectorAll('.chip')[i]?.focus(); // the same chip, re-rendered
+    },
   }, name || 'All clusters'));
 
   mount(box,
@@ -1305,8 +1415,10 @@ function visibleRows(v) {
     idx.sort((a, b) => {
       const ca = v.rows[a].cells[col];
       const cb = v.rows[b].cells[col];
-      const r = ca.n != null && cb.n != null ? ca.n - cb.n : collator.compare(ca.t, cb.t);
-      return dir * r;
+      // Numbers by value, text by collation; text after numbers in both
+      // directions, so the order is total.
+      if ((ca.n != null) !== (cb.n != null)) return ca.n != null ? -1 : 1;
+      return dir * (ca.n != null ? ca.n - cb.n : collator.compare(ca.t, cb.t));
     });
   }
   return idx;
@@ -1326,17 +1438,21 @@ function renderTable() {
     const sorted = state.sort?.col === col ? state.sort.dir : 0;
     return h('th', { scope: 'col', 'aria-sort': sorted ? (sorted > 0 ? 'ascending' : 'descending') : 'none' },
       h('button', {
-        type: 'button', class: 'th-btn',
+        type: 'button', class: 'th-btn', 'data-col': col,
         onclick: () => {
           state.sort = sorted === 1 ? { col, dir: -1 } : sorted === -1 ? null : { col, dir: 1 };
           renderTable();
+          shell.tableArea.querySelector(`.th-btn[data-col="${col}"]`)?.focus();
         },
       }, name, icon(sorted > 0 ? 'up' : sorted < 0 ? 'down' : 'sort', 14)));
   }));
 
+  // One row is in the tab order (the selected one, else the first); the
+  // arrow keys move between rows.
+  const stop = shown.includes(state.selected) ? state.selected : shown[0];
   const rows = shown.map((i) => h('tr', {
-    class: 'row' + (state.selected === i ? ' is-sel' : ''), tabindex: '0', 'data-i': i, 'aria-selected': String(state.selected === i),
-    onclick: () => select(i),
+    class: 'row' + (state.selected === i ? ' is-sel' : ''), tabindex: i === stop ? '0' : '-1', 'data-i': i, 'aria-selected': String(state.selected === i),
+    onclick: () => select(i, true),
     onkeydown: (e) => onRowKey(e, i),
   }, v.rows[i].cells.map((c) => h('td', {}, cell(c)))));
 
@@ -1344,11 +1460,23 @@ function renderTable() {
     state.query ? 'No rows match “' + state.query + '”.' : (v.collected ? 'Nothing to show — this scan has no rows for this view.' : 'Not collected for this scan.'))));
 
   const more = idx.length > shown.length
-    ? h('button', { type: 'button', class: 'link-btn', onclick: () => { state.limit += ROW_PAGE; renderTable(); } }, 'Show ' + Math.min(ROW_PAGE, idx.length - shown.length) + ' more')
+    ? h('button', {
+      type: 'button', class: 'link-btn',
+      onclick: () => {
+        const first = state.limit; // focus the first of the rows added
+        state.limit += ROW_PAGE;
+        renderTable();
+        const tr = shell.tableArea.querySelectorAll('tr.row')[first];
+        if (tr) {
+          tabStop(tr);
+          tr.focus();
+        }
+      },
+    }, 'Show ' + Math.min(ROW_PAGE, idx.length - shown.length) + ' more')
     : null;
 
   mount(shell.tableArea,
-    h('div', { class: 'table-scroll' }, h('table', { class: 'grid' }, h('thead', {}, head), body)),
+    h('div', { class: 'table-scroll', onscroll: onScroll }, h('table', { class: 'grid' }, h('thead', {}, head), body)),
     h('div', { class: 'table-foot' },
       h('span', {}, 'Showing ' + shown.length + ' of ' + idx.length + (idx.length !== v.rows.length ? ' matching (' + v.rows.length + ' total)' : '') + ' rows'),
       more,
@@ -1356,12 +1484,25 @@ function renderTable() {
   renderDetail();
 }
 
-function select(i) {
+// tabStop makes tr the one row in the tab order.
+function tabStop(tr) {
+  for (const r of shell.tableArea.querySelectorAll('tr.row[tabindex="0"]')) r.tabIndex = -1;
+  tr.tabIndex = 0;
+}
+
+// select shows row i's details. reveal: the user picked it (click or
+// Enter), so on a narrow screen, where the details are below the table,
+// scroll to them (again once they have loaded: until then the page may be
+// too short to bring them to the top).
+let revealDetail = false;
+function select(i, reveal = false) {
+  revealDetail = reveal && matchMedia('(max-width: 720px)').matches;
   state.selected = i;
   for (const tr of shell.tableArea.querySelectorAll('tr.row')) {
     const on = Number(tr.dataset.i) === i;
     tr.classList.toggle('is-sel', on);
     tr.setAttribute('aria-selected', String(on));
+    if (on) tabStop(tr);
   }
   renderDetail();
 }
@@ -1369,7 +1510,8 @@ function select(i) {
 function onRowKey(e, i) {
   if (e.key === 'Enter' || e.key === ' ') {
     e.preventDefault();
-    select(i);
+    select(i, true);
+    shell.detailArea.querySelector('h2')?.focus({ preventScroll: true });
   } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
     e.preventDefault();
     const tr = e.currentTarget[e.key === 'ArrowDown' ? 'nextElementSibling' : 'previousElementSibling'];
@@ -1419,13 +1561,19 @@ function renderDetail() {
         h('tbody', {}, s.rows.map((r) => h('tr', {}, r.map((c) => h('td', {}, cell(c))))))))
       : h('p', { class: 'muted small' }, s.empty || 'None')) : null));
 
+  const headFocused = !!document.activeElement?.matches('.detail h2'); // keep it when the details arrive
   mount(panel,
     h('div', { class: 'detail-head' },
-      h('div', { class: 'stack-2' }, h('span', { class: 'muted small' }, v.label), h('h2', {}, row.cells[0]?.t || '')),
+      h('div', { class: 'stack-2' }, h('span', { class: 'muted small' }, v.label), h('h2', { tabindex: '-1' }, row.cells[0]?.t || '')),
       h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Close details', onclick: closeDetail }, icon('close'))),
     h('div', { class: 'detail-body' }, sections));
   panel.hidden = false;
   panel.scrollTop = 0;
+  if (headFocused) panel.querySelector('h2').focus({ preventScroll: true });
+  if (revealDetail) {
+    panel.scrollIntoView({ block: 'start', behavior: motion() });
+    if (row.detail || row.failed) revealDetail = false;
+  }
 }
 
 // Views arrive without row details (they are most of a view's size), so a
@@ -1440,8 +1588,8 @@ async function loadDetail(v, i) {
     row.detail = (await api.rowDetail(v.id, i, v.rev)).detail;
   } catch (err) {
     if (err.status === 412) {
-      state.cache.clear();
-      if (state.current === v) {
+      clearCache();
+      if (shell && state.current === v) {
         toast('The scan was updated, so this view was reloaded.');
         onRoute();
       }
@@ -1452,7 +1600,7 @@ async function loadDetail(v, i) {
   } finally {
     row.loading = false;
   }
-  if (state.current === v && state.selected === i) renderDetail();
+  if (shell && state.current === v && state.selected === i) renderDetail();
 }
 
 document.addEventListener('keydown', (e) => {

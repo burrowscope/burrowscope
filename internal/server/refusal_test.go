@@ -110,6 +110,8 @@ func TestImportRefusesBadBodies(t *testing.T) {
 		{"wrong type", `{"vms":"lots"}`, http.StatusBadRequest, "invalid JSON"},
 		{"no schema", `{}`, http.StatusBadRequest, ""},
 		{"too large", `{"x":"` + strings.Repeat("a", maxImportBody) + `"}`, http.StatusRequestEntityTooLarge, "too large"},
+		// Refused while decoding (inventory.Decode), before it takes gigabytes.
+		{"too many VMs", `{"schemaVersion":1,"vms":[{}` + strings.Repeat(`,{}`, 1_000_000) + `]}`, http.StatusRequestEntityTooLarge, "larger than BurrowScope supports"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			wantError(t, do(t, s, req{method: http.MethodPost, path: "/api/import", body: c.body}), c.code, c.msg)

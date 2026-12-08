@@ -31,7 +31,7 @@ type rule struct {
 
 var rules = map[string]rule{
 	"snap-old":       {ToneCrit, "snapshots", func(n int) string { return plural(n, "snapshot", "snapshots") + " older than 30 days" }},
-	"snap-aging":     {ToneWarn, "snapshots", func(n int) string { return plural(n, "snapshot", "snapshots") + " 7–30 days old" }},
+	"snap-aging":     {ToneWarn, "snapshots", func(n int) string { return plural(n, "snapshot", "snapshots") + " 8–30 days old" }},
 	"path-dead":      {ToneCrit, "multipath", func(n int) string { return plural(n, "storage connection", "storage connections") + " with dead paths" }},
 	"esxi-eos":       {ToneCrit, "builds", func(n int) string { return plural(n, "host", "hosts") + " on an unsupported ESXi version" }},
 	"ds-full":        {ToneCrit, "datastores", func(n int) string { return plural(n, "datastore", "datastores") + " below 10% free" }},
@@ -85,18 +85,22 @@ func (ix *index) findings() []Finding {
 		case ToneCrit:
 			add("tools-down", vm.Name, "VMware Tools is not running", "Start or reinstall VMware Tools in the guest")
 		case ToneWarn:
-			add("tools-old", vm.Name, "VMware Tools: "+lower(status), "Upgrade VMware Tools")
+			fix := "Upgrade VMware Tools"
+			if vm.Tools.VersionStatus == "guestToolsTooNew" {
+				fix = "Install a VMware Tools version this host supports"
+			}
+			add("tools-old", vm.Name, "VMware Tools: "+lower(status), fix)
 		}
 		for _, p := range vm.Partitions {
 			if p.CapacityBytes <= 0 { // not reported: no free % to judge
 				continue
 			}
-			free := pct(float64(p.FreeBytes), float64(p.CapacityBytes))
+			free := freePct(p.FreeBytes, p.CapacityBytes)
 			switch {
 			case free < 5:
-				add("guest-full", vm.Name, p.Path+" has "+pctString(float64(p.FreeBytes), float64(p.CapacityBytes))+" free", "Free space or grow the disk")
+				add("guest-full", vm.Name, p.Path+" has "+pctText(free)+" free", "Free space or grow the disk")
 			case free < 10:
-				add("guest-low", vm.Name, p.Path+" has "+pctString(float64(p.FreeBytes), float64(p.CapacityBytes))+" free", "Plan to free space or grow the disk")
+				add("guest-low", vm.Name, p.Path+" has "+pctText(free)+" free", "Plan to free space or grow the disk")
 			}
 		}
 		if vm.SwappedMB > 0 {
@@ -142,33 +146,33 @@ func (ix *index) findings() []Finding {
 		}
 	}
 
-	for _, d := range ix.inv.Datastores {
+	for i := range ix.inv.Datastores {
+		d := &ix.inv.Datastores[i]
 		if !d.Accessible {
 			add("ds-down", d.Name, "Datastore is inaccessible", "Check storage connectivity from its hosts")
 		}
 		if d.CapacityBytes <= 0 { // inaccessible or not reported: no free % to judge
 			continue
 		}
-		free := pct(float64(d.FreeBytes), float64(d.CapacityBytes))
+		free := freePct(d.FreeBytes, d.CapacityBytes)
 		switch {
 		case free < 10:
-			add("ds-full", d.Name, pctString(float64(d.FreeBytes), float64(d.CapacityBytes))+" free", "Free space or Storage vMotion VMs away")
+			add("ds-full", d.Name, pctText(free)+" free", "Free space or Storage vMotion VMs away")
 		case free < 15:
-			add("ds-low", d.Name, pctString(float64(d.FreeBytes), float64(d.CapacityBytes))+" free", "Plan capacity")
+			add("ds-low", d.Name, pctText(free)+" free", "Plan capacity")
 		}
 		if d.ProvisionedBytes() > d.CapacityBytes {
-			add("ds-overprov", d.Name, "Provisioned "+pctString(float64(d.ProvisionedBytes()), float64(d.CapacityBytes))+" of capacity", "Watch thin-disk growth or add capacity")
+			add("ds-overprov", d.Name, "Provisioned "+pctText(provisionedPct(d))+" of capacity", "Watch thin-disk growth or add capacity")
 		}
 	}
 
-	for i := range ix.inv.Clusters {
-		c := &ix.inv.Clusters[i]
-		t := ix.totals(c.Name)
+	for _, g := range ix.clusterGroups() {
+		t := ix.totals(g.key)
 		if r := float64(t.vcpu) / float64(max(t.cores, 1)); r > cpuOvercommitWarn {
-			add("cpu-overcommit", c.Name, "vCPU : pCore is "+ratio(float64(t.vcpu), float64(t.cores)), "Right-size VMs or add hosts")
+			add("cpu-overcommit", g.name(), "vCPU : pCore is "+ratio(float64(t.vcpu), float64(t.cores)), "Right-size VMs or add hosts")
 		}
 		if r := float64(t.vramMB*mib) / float64(max(t.memBytes, 1)); r > memOvercommitWarn {
-			add("mem-overcommit", c.Name, "vRAM : pRAM is "+ratio(float64(t.vramMB*mib), float64(t.memBytes)), "Right-size VM memory or add hosts")
+			add("mem-overcommit", g.name(), "vRAM : pRAM is "+ratio(float64(t.vramMB*mib), float64(t.memBytes)), "Right-size VM memory or add hosts")
 		}
 	}
 

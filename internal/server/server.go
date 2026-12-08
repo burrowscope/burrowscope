@@ -47,6 +47,18 @@ const (
 	filesTimeout = 30 * time.Minute
 )
 
+// logoutTimeout bounds logging out of vCenter once the request or scan
+// that wanted it is over (see cleanupContext). A variable so tests can
+// shorten it.
+var logoutTimeout = 10 * time.Second
+
+// cleanupContext is for logging out of vCenter even when ctx ended (the
+// user left, the scan failed), but not for longer than logoutTimeout: an
+// unreachable vCenter must not block the caller, or hold busy, for minutes.
+func cleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), logoutTimeout)
+}
+
 // Config configures a Server.
 type Config struct {
 	// Port is the TCP port the listener is bound to; it decides which Host
@@ -328,7 +340,9 @@ func (s *Server) build(inv *inventory.Inventory) (*report.Report, *inventory.Inv
 			view = v
 		}
 	}
-	rep := report.Build(view, s.now())
+	// Ages are as of the scan, not of now: a saved scan opened months
+	// later must not show months-older snapshots or findings it didn't have.
+	rep := report.Build(view, view.AsOf(s.now()))
 	if ext := s.edition.Ext; ext != nil {
 		ext.Augment(rep, view)
 	}
@@ -477,7 +491,9 @@ func (s *Server) collect(w http.ResponseWriter, r *http.Request, open func(conte
 		s.log.Warn("scan failed", "server", sess.Server(), "err", err)
 		_, cur := s.current()
 		if cur != sess {
-			_ = sess.Logout(context.WithoutCancel(ctx))
+			cctx, cancel := cleanupContext(ctx)
+			_ = sess.Logout(cctx)
+			cancel()
 		}
 		writeError(w, http.StatusBadGateway, friendlyError(err))
 		return
@@ -642,25 +658,31 @@ func (s *Server) decodeScan(w http.ResponseWriter, r *http.Request) (*inventory.
 		writeError(w, http.StatusServiceUnavailable, "Other scan files are being opened right now; try again in a moment.")
 		return nil, false
 	}
-	var inv inventory.Inventory
-	if !decodeJSON(w, r, maxImportBody, &inv) {
-		return nil, false
-	}
-	if err := inv.Check(); err != nil {
+	// inventory.Decode enforces the object-count caps while it reads, so a
+	// small file can't decode into gigabytes before they are checked.
+	inv, err := inventory.Decode(http.MaxBytesReader(w, r.Body, maxImportBody))
+	if err != nil {
 		writeScanError(w, err)
 		return nil, false
 	}
 	inv.MarkImported()
-	return &inv, true
+	return inv, true
 }
 
-// writeScanError answers a scan that failed inventory.Check.
+// writeScanError answers a scan that inventory.Decode refused.
 func writeScanError(w http.ResponseWriter, err error) {
-	status := http.StatusBadRequest
-	if errors.Is(err, inventory.ErrTooLarge) {
-		status = http.StatusRequestEntityTooLarge
+	var tooBig *http.MaxBytesError
+	var version *inventory.VersionError
+	switch {
+	case errors.As(err, &tooBig):
+		writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
+	case errors.Is(err, inventory.ErrTooLarge):
+		writeError(w, http.StatusRequestEntityTooLarge, err.Error())
+	case errors.As(err, &version), errors.Is(err, inventory.ErrBadSources):
+		writeError(w, http.StatusBadRequest, err.Error())
+	default:
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
 	}
-	writeError(w, status, err.Error())
 }
 
 func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
@@ -679,7 +701,9 @@ func (s *Server) handleDisconnect(w http.ResponseWriter, r *http.Request) {
 	if !s.notBusy(w) {
 		return
 	}
-	s.Close(r.Context())
+	ctx, cancel := cleanupContext(r.Context())
+	defer cancel()
+	s.Close(ctx)
 	s.unload()
 	s.handleState(w, r)
 }

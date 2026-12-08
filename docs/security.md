@@ -116,8 +116,18 @@ what it defends against and how.
   scheme, path, query, userinfo or whitespace). The connection always goes
   to `https://<host>/sdk`.
 - Imports have to match `SchemaVersion` and stay under object-count caps
-  (VMs, hosts, clusters, other). Their content is rendered as text like any
-  other inventory.
+  (VMs, hosts, clusters, other, vCenters). Their content is rendered as
+  text like any other inventory.
+- The caps are enforced while a scan is decoded (`inventory.Decode`), not
+  after: JSON is far smaller than what it decodes to (an empty VM is 3
+  bytes of JSON, ~800 bytes in memory), so a 256 MiB file of empty objects
+  would take tens of GB before a check afterwards could refuse it. The
+  object lists are read one object at a time, and decoding stops with
+  "larger than BurrowScope supports" as soon as one is over its cap. The
+  lists inside objects (a VM's disks, NICs and IPs, a host's NICs and
+  paths, ...) and `notCollected` share a budget of 5,000,000 elements,
+  counted in each object's JSON before it is decoded. A test checks that a
+  million empty VMs cost no more to refuse than one past the cap.
 - Report building is linear in the size of the scan. Cross-references
   (files per datastore, port groups per switch, VMs and datastores per
   cluster) are indexed once, so a crafted file can't make it multiply two
@@ -127,12 +137,14 @@ what it defends against and how.
 - Row details are built only when a row is opened, so a view sends cells
   only. A crafted scan with a million files still makes a ~100 MB *files*
   view, and the server needs ~1.5 GB to hold its report. That is bounded by
-  the object-count caps, and accepted: opening a hostile scan is what you
-  chose to do, and a real scan that size is rare.
+  the caps enforced while decoding (above), and accepted: opening a
+  hostile scan is what you chose to do, and a real scan that size is rare.
 - Only one scan runs at a time (409 otherwise). Scans time out after 15 min.
   Datastore file listing then runs in the background for up to 30 min. A
   new scan, Disconnect or shutdown cancels it, and a result for a scan that
-  is no longer loaded is discarded.
+  is no longer loaded is discarded. Logging out of vCenter after
+  Disconnect or a failed scan waits at most 10 s, so an unreachable
+  vCenter can't hold the request, or the busy flag, for minutes.
 - While a scan runs, Disconnect, Import and Demo are refused, and so are an
   edition extension's changes (`Host.NotBusy`). That way a
   finishing scan can't bring back a session you just closed.
@@ -144,8 +156,10 @@ what it defends against and how.
   they get the Host, Origin, `Sec-Fetch-Site`, JSON-body and token checks
   like every other route. Scan files it reads go through
   `Host.DecodeScan`: the same size, `SchemaVersion` and object-count caps
-  as an import (`inventory.Check`). A scan it loads from elsewhere (Pro's
-  history on disk) goes through `Host.Load`, which applies the same check.
+  as an import (`inventory.Decode`). A scan it loads from elsewhere (Pro's
+  history on disk) goes through `Host.Load`, which applies
+  `inventory.Check`; a scan file it reads itself should be read with
+  `inventory.Decode`, so the caps hold while it is decoded.
 - `Host.Connect` gives an extension the connect form's checks: server
   address validation, certificate verification with SHA-256 pinning, no way
   to turn TLS checks off. Its sessions are read-only like the loaded scan's.

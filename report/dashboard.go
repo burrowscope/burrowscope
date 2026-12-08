@@ -124,7 +124,7 @@ func (ix *index) fullestDatastores() []Bar {
 		if d.CapacityBytes <= 0 {
 			continue
 		}
-		free := pct(float64(d.FreeBytes), float64(d.CapacityBytes))
+		free := freePct(d.FreeBytes, d.CapacityBytes)
 		tone := ToneOK
 		switch {
 		case free < 10:
@@ -134,7 +134,7 @@ func (ix *index) fullestDatastores() []Bar {
 		}
 		out = append(out, Bar{
 			Label: d.Name, Value: wholePct(float64(d.CapacityBytes-d.FreeBytes), float64(d.CapacityBytes)),
-			Note: pctString(float64(d.FreeBytes), float64(d.CapacityBytes)) + " free", Tone: tone, View: "datastores",
+			Note: pctText(free) + " free", Tone: tone, View: "datastores",
 		})
 	}
 	slices.SortFunc(out, func(a, b Bar) int { return cmp.Or(cmp.Compare(b.Value, a.Value), cmp.Compare(a.Label, b.Label)) })
@@ -185,6 +185,7 @@ func (ix *index) toolsSplit() []Part {
 	parts := []Part{
 		{Label: "Current", Tone: ToneOK}, {Label: "Upgrade available", Tone: ToneWarn},
 		{Label: "Not running", Tone: ToneCrit}, {Label: "Not installed", Tone: ToneMuted}, {Label: "VM off", Tone: ToneMuted},
+		{Label: "Unknown", Tone: ToneMuted},
 	}
 	for _, vm := range ix.liveVMs() {
 		label, tone := toolsState(vm)
@@ -196,6 +197,8 @@ func (ix *index) toolsSplit() []Part {
 			i = 2
 		case label == "Not installed":
 			i = 3
+		case label == "Unknown": // a running VM whose state wasn't reported is not off
+			i = 5
 		case tone == ToneMuted:
 			i = 4
 		}

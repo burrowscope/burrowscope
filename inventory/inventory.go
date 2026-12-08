@@ -66,6 +66,23 @@ type Source struct {
 	Duration    time.Duration `json:"duration"`
 }
 
+// AsOf is when the scan was collected: the latest CollectedAt of Source
+// and, in a combined scan, Sources; fallback when there is none. A report
+// measures ages (snapshots, uptime, license expiry) from it, so a saved
+// scan reads as it did when it was taken.
+func (inv *Inventory) AsOf(fallback time.Time) time.Time {
+	var at time.Time
+	for _, src := range append([]Source{inv.Source}, inv.Sources...) {
+		if src.CollectedAt.After(at) {
+			at = src.CollectedAt
+		}
+	}
+	if at.IsZero() {
+		return fallback
+	}
+	return at
+}
+
 // VM is a virtual machine or template.
 type VM struct {
 	// Origin names the vCenter this came from in a combined scan (see
@@ -197,10 +214,13 @@ type MediaDevice struct {
 type Host struct {
 	// Origin names the vCenter this came from in a combined scan (see
 	// Inventory.Sources); empty in a scan of one vCenter.
-	Origin          string    `json:"origin,omitempty"`
-	Name            string    `json:"name"`
-	MoRef           string    `json:"moref"`
-	Cluster         string    `json:"cluster"`
+	Origin  string `json:"origin,omitempty"`
+	Name    string `json:"name"`
+	MoRef   string `json:"moref"`
+	Cluster string `json:"cluster"`
+	// ClusterMoRef is the cluster's MoRef: a cluster name is unique only
+	// within a datacenter. Empty in older scans, which group by name.
+	ClusterMoRef    string    `json:"clusterMoref,omitempty"`
 	Vendor          string    `json:"vendor"`
 	Model           string    `json:"model"`
 	Serial          string    `json:"serial"`

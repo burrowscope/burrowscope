@@ -4,6 +4,7 @@
 package report
 
 import (
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,14 +22,39 @@ type index struct {
 	vmsByDS   map[string][]*inventory.VM
 	vmsByPool map[string][]*inventory.VM
 	vmsByNet  map[string][]*inventory.VM
-	hostsByCl map[string][]*inventory.Host
+	hostsByCl map[clusterKey][]*inventory.Host
 	// Built once so no view loops over one list per item of another: scan
 	// files are untrusted and can hold millions of entries.
 	filesByDS map[string][]*inventory.DatastoreFile
 	pgsBySw   map[string][]*inventory.DVPortGroup
-	dsByCl    map[string][]*inventory.Datastore // datastores mounted on any host of the cluster
-	fs        []Finding                         // memoized by findings()
-	tot       map[string]clusterTotals          // memoized by totals()
+	dsByCl    map[clusterKey][]*inventory.Datastore // datastores mounted on any host of the cluster
+	fs        []Finding                             // memoized by findings()
+	tot       map[clusterKey]clusterTotals          // memoized by totals()
+	// clusterRefs: the vCenters (Origin) whose hosts carry cluster MoRefs.
+	clusterRefs map[string]bool
+}
+
+// clusterKey identifies a cluster's hosts. A cluster name is unique only
+// within a datacenter, and a combined scan holds several vCenters, so the
+// vCenter (Origin) is part of the key, and so is the cluster's MoRef when
+// the hosts carry it (Host.ClusterMoRef); older scans group by name. An
+// empty id is the vCenter's standalone hosts.
+type clusterKey struct{ origin, id string }
+
+func hostClusterKey(h *inventory.Host) clusterKey {
+	if h.ClusterMoRef != "" {
+		return clusterKey{h.Origin, "ref:" + h.ClusterMoRef}
+	}
+	return clusterKey{h.Origin, h.Cluster}
+}
+
+// clusterKeyOf is a cluster's key, matching its hosts': by MoRef when that
+// vCenter's hosts carry cluster references, else by name.
+func (ix *index) clusterKeyOf(c *inventory.Cluster) clusterKey {
+	if ix.clusterRefs[c.Origin] && c.MoRef != "" {
+		return clusterKey{c.Origin, "ref:" + c.MoRef}
+	}
+	return clusterKey{c.Origin, c.Name}
 }
 
 func newIndex(inv *inventory.Inventory, now time.Time) *index {
@@ -40,16 +66,22 @@ func newIndex(inv *inventory.Inventory, now time.Time) *index {
 		vmsByDS:   map[string][]*inventory.VM{},
 		vmsByPool: map[string][]*inventory.VM{},
 		vmsByNet:  map[string][]*inventory.VM{},
-		hostsByCl: map[string][]*inventory.Host{},
+		hostsByCl: map[clusterKey][]*inventory.Host{},
 		filesByDS: map[string][]*inventory.DatastoreFile{},
 		pgsBySw:   map[string][]*inventory.DVPortGroup{},
-		dsByCl:    map[string][]*inventory.Datastore{},
-		tot:       map[string]clusterTotals{},
+		dsByCl:    map[clusterKey][]*inventory.Datastore{},
+		tot:       map[clusterKey]clusterTotals{},
+	}
+	ix.clusterRefs = map[string]bool{}
+	for i := range inv.Hosts {
+		if inv.Hosts[i].ClusterMoRef != "" {
+			ix.clusterRefs[inv.Hosts[i].Origin] = true
+		}
 	}
 	for i := range inv.Hosts {
 		h := &inv.Hosts[i]
 		ix.hosts[h.Name] = h
-		ix.hostsByCl[h.Cluster] = append(ix.hostsByCl[h.Cluster], h)
+		ix.hostsByCl[hostClusterKey(h)] = append(ix.hostsByCl[hostClusterKey(h)], h)
 	}
 	for i := range inv.VMs {
 		vm := &inv.VMs[i]
@@ -81,19 +113,21 @@ func newIndex(inv *inventory.Inventory, now time.Time) *index {
 		pg := &inv.DVPortGroups[i]
 		ix.pgsBySw[pg.Switch] = append(ix.pgsBySw[pg.Switch], pg)
 	}
-	clustersOf := map[string][]string{} // host name -> clusters with a host of that name
+	// A datastore lists its hosts by name; they are in its own vCenter.
+	clustersOf := map[[2]string][]clusterKey{} // origin, host name -> clusters with a host of that name
 	for cl, hosts := range ix.hostsByCl {
 		for _, h := range hosts {
-			if !slices.Contains(clustersOf[h.Name], cl) {
-				clustersOf[h.Name] = append(clustersOf[h.Name], cl)
+			k := [2]string{h.Origin, h.Name}
+			if !slices.Contains(clustersOf[k], cl) {
+				clustersOf[k] = append(clustersOf[k], cl)
 			}
 		}
 	}
 	for i := range inv.Datastores {
 		ds := &inv.Datastores[i]
-		seen := map[string]bool{}
+		seen := map[clusterKey]bool{}
 		for _, name := range ds.Hosts {
-			for _, cl := range clustersOf[name] {
+			for _, cl := range clustersOf[[2]string{ds.Origin, name}] {
 				if !seen[cl] {
 					seen[cl] = true
 					ix.dsByCl[cl] = append(ix.dsByCl[cl], ds)
@@ -141,8 +175,10 @@ func toolsState(vm *inventory.VM) (string, Tone) {
 		return "Not running", ToneCrit
 	}
 	switch t.VersionStatus {
-	case "guestToolsCurrent", "guestToolsTooNew":
+	case "guestToolsCurrent", "guestToolsSupportedNew": // SupportedNew: newer than the host bundles, still supported
 		return "Current", ToneOK
+	case "guestToolsTooNew": // too new to work correctly with this host
+		return "Too new for host", ToneWarn
 	case "guestToolsUnmanaged":
 		return "Guest managed", ToneOK
 	case "guestToolsNeedUpgrade", "guestToolsSupportedOld":
@@ -235,10 +271,15 @@ func (ix *index) vmDisksSection(vm *inventory.VM) Section {
 		Columns: []string{"Disk", "Capacity", "Thin", "Datastore", "Controller", "Mode", "File"},
 		Empty:   "No virtual disks",
 	}
+	var capacity int64
 	for _, d := range vm.Disks {
+		capacity += d.CapacityBytes
 		s.Rows = append(s.Rows, []Cell{txt(d.Label), bytesCell(d.CapacityBytes), txt(yesNo(d.Thin)), txt(d.Datastore), txt(d.Controller), txt(diskMode(d)), txt(d.FileName)})
 	}
-	s.Rows = append(s.Rows, []Cell{txt("Total"), bytesCell(vm.ProvisionedBytes), txt(""), txt("Used: " + fmtBytes(vm.UsedBytes)), txt(""), txt(""), txt("")})
+	// The Capacity column totals the disks; the VM's provisioned space
+	// also counts snapshots and swap, so it is shown beside it, not in it.
+	s.Rows = append(s.Rows, []Cell{txt("Total"), bytesCell(capacity), txt(""),
+		txt("In use: " + fmtBytes(vm.UsedBytes) + " · provisioned: " + fmtBytes(vm.ProvisionedBytes)), txt(""), txt(""), txt("")})
 	return s
 }
 
@@ -280,8 +321,30 @@ func freePctCell(free, capacity int64, crit, warn float64) Cell {
 	if capacity <= 0 {
 		return toned("Unknown", ToneMuted)
 	}
-	p := pct(float64(free), float64(capacity))
-	return pctCell(p, freeTone(p, crit, warn))
+	p := freePct(free, capacity)
+	c := measure(pctText(p), p, UnitPercent)
+	c.Tone = freeTone(p, crit, warn)
+	return c
+}
+
+// freePct is free space in percent, floored to one decimal so the text
+// never reads at a threshold it is under: 9.96% free shows as 9.9%, not
+// 10%. Thresholds are whole percents, so the floored value is under one
+// exactly when the exact value is.
+func freePct(free, capacity int64) float64 {
+	return math.Floor(pct(float64(free), float64(capacity))*10) / 10
+}
+
+// provisionedPct is a datastore's provisioned space in percent of its
+// capacity, rounded up to one decimal so one over capacity never reads
+// as 100%.
+func provisionedPct(d *inventory.Datastore) float64 {
+	return math.Ceil(pct(float64(d.ProvisionedBytes()), float64(d.CapacityBytes))*10) / 10
+}
+
+// pctText shows a percent with one decimal, dropping ".0".
+func pctText(p float64) string {
+	return strings.TrimSuffix(strconv.FormatFloat(p, 'f', 1, 64), ".0") + "%"
 }
 
 func freeTone(free, crit, warn float64) Tone {

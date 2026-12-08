@@ -201,7 +201,7 @@ Findings are grouped on the Overview and listed one by one under
 | Datastore inaccessible | | yes |
 | Guest partition free space | < 10% | < 5% |
 | Datastore provisioned > capacity | yes | |
-| VMware Tools | outdated / upgrade available | not running on a powered-on VM |
+| VMware Tools | outdated / upgrade available / too new for the host | not running on a powered-on VM |
 | Memory | ballooning | swapping |
 | Dead storage paths | | any |
 | ESXi version | | older than 8.0 (out of general support) |
@@ -213,6 +213,13 @@ Findings are grouped on the Overview and listed one by one under
 | Promiscuous mode allowed on a vSwitch | yes | |
 | License expiry | < 90 days | expired / over capacity |
 | Info only | E1000 NICs, VM hardware 4+ versions behind, orphaned files | |
+
+Free-space percentages are rounded down to one decimal (9.96% free shows
+as 9.9%), so a value never reads at a threshold it is under. Standalone
+hosts, outside any cluster, are checked together as **(standalone
+hosts)** in the cluster ratios, Clusters and Overcommitment. Clusters are
+told apart by vCenter, so same-named clusters in a combined scan are
+counted separately.
 
 Datastores and guest partitions that report no capacity (e.g. an
 inaccessible datastore) are not judged on free space; their free % shows
@@ -247,7 +254,7 @@ vSphere housekeeping folders (`.vSphere-HA`, `.sdd.sf`, …) are left out.
 
 ## Exports and saved scans
 
-- **Export CSV** (per view) — cells starting with `= + - @` are prefixed
+- **Export CSV** (per view) — cells starting with `= + - @`, a tab or a carriage return are prefixed
   with `'` so spreadsheet apps do not run them as formulas. Plain numbers,
   negative ones included, stay numbers. The file is UTF-8 with a byte
   order mark, so Excel shows names and symbols such as "—" correctly.
@@ -264,7 +271,9 @@ vSphere housekeeping folders (`.vSphere-HA`, `.sdd.sf`, …) are left out.
 - **Save scan** — the complete scan as JSON. Open it later with **Open a
   saved scan**, on any machine, without vCenter access. License keys are
   masked before they are ever stored; still treat scan files as sensitive
-  (they describe your infrastructure).
+  (they describe your infrastructure). A saved scan shows its ages
+  (snapshots, uptime, license expiry) as of when it was collected, not
+  today, and the sidebar says so.
 
 ## BurrowScope Pro
 

@@ -16,6 +16,12 @@ One data model, three sources. Every source produces an
 by `report.Build`. So live scans, demo data and imported scans behave the
 same, and the report logic is tested without a vCenter.
 
+Saved scans are read with `inventory.Decode`, which enforces the
+object-count caps while it decodes (see `docs/security.md`). A report is
+built as of the scan, `Inventory.AsOf`: snapshot ages, uptime and license
+expiry are measured from when the scan was collected, not from now, so a
+saved scan opened months later reads as it did then.
+
 ## Layout
 
 | Path | Responsibility |

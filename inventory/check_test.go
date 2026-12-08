@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCheck(t *testing.T) {
@@ -99,5 +100,23 @@ func TestCheckOriginsOfEveryKind(t *testing.T) {
 	}
 	if !strings.Contains(ErrBadSources.Error(), "vCenters") || !strings.Contains(ErrTooLarge.Error(), "larger") {
 		t.Errorf("messages: %q, %q", ErrBadSources, ErrTooLarge)
+	}
+}
+
+func TestAsOf(t *testing.T) {
+	now := time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC)
+	day := func(n int) time.Time { return now.AddDate(0, 0, -n) }
+	for name, c := range map[string]struct {
+		inv  Inventory
+		want time.Time
+	}{
+		"no time":         {Inventory{}, now},
+		"one vCenter":     {Inventory{Source: Source{CollectedAt: day(60)}}, day(60)},
+		"combined":        {Inventory{Source: Source{CollectedAt: day(9)}, Sources: []Source{{CollectedAt: day(5)}, {CollectedAt: day(7)}}}, day(5)},
+		"combined, older": {Inventory{Source: Source{CollectedAt: day(2)}, Sources: []Source{{CollectedAt: day(5)}, {}}}, day(2)},
+	} {
+		if got := c.inv.AsOf(now); !got.Equal(c.want) {
+			t.Errorf("%s: %v, want %v", name, got, c.want)
+		}
 	}
 }

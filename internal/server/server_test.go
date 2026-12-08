@@ -497,3 +497,23 @@ func TestShutdownCancelsScans(t *testing.T) {
 		t.Error("a vCenter session was kept after shutdown")
 	}
 }
+
+// A saved scan's report is as of when it was collected: opened 60 days
+// later, a snapshot 3 days old then is still 3 days old.
+func TestSavedScanAgesAsOfCollection(t *testing.T) {
+	s := newTestServer(t)
+	collected := s.now().AddDate(0, 0, -60)
+	inv := inventory.Inventory{SchemaVersion: inventory.SchemaVersion, Source: inventory.Source{Server: "vc", CollectedAt: collected},
+		VMs: []inventory.VM{{Name: "vm1", Snapshots: []inventory.Snapshot{{Name: "before-upgrade", Created: collected.AddDate(0, 0, -3)}}}}}
+	b, err := json.Marshal(inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := do(t, s, req{method: http.MethodPost, path: "/api/import", body: string(b)}); w.Code != http.StatusOK {
+		t.Fatalf("import: %d %s", w.Code, w.Body.String())
+	}
+	w := do(t, s, req{path: "/api/views/snapshots"})
+	if !strings.Contains(w.Body.String(), `"3 days"`) || strings.Contains(w.Body.String(), `"63 days"`) {
+		t.Errorf("snapshot age not as of the scan: %s", w.Body.String())
+	}
+}

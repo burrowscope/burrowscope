@@ -4,7 +4,6 @@
 package report
 
 import (
-	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -57,12 +56,6 @@ func ratioCell(a, b float64) Cell {
 		return txt("")
 	}
 	return measure(ratio(a, b), a/b, UnitRatio)
-}
-
-func pctCell(p float64, t Tone) Cell {
-	c := measure(fmt.Sprintf("%.0f%%", p), p, UnitPercent)
-	c.Tone = t
-	return c
 }
 
 func dateCell(t time.Time) Cell {

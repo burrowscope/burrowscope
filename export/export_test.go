@@ -282,3 +282,20 @@ func TestCSVStartsWithUTF8BOM(t *testing.T) {
 		t.Errorf("CSV = %q", got)
 	}
 }
+
+// Percent cells keep one decimal: a whole-percent format would show a
+// datastore with 9.6% free as 10%, contradicting the under-10% finding.
+func TestXLSXPercentKeepsOneDecimal(t *testing.T) {
+	want := `<xf numFmtId="166"`
+	xfStart := strings.Index(styles, "<cellXfs")
+	if xfStart < 0 {
+		t.Fatal("styles have no cellXfs")
+	}
+	if !strings.Contains(styles, `<numFmt numFmtId="166" formatCode="0.0%"/>`) || strings.Count(styles[:xfStart], "<numFmt ") != 3 {
+		t.Fatalf("styles do not define the 0.0%% number format")
+	}
+	xfs := strings.Split(styles[xfStart:], "<xf ")
+	if got := "<xf " + xfs[stylePercent+1]; !strings.HasPrefix(got, want) {
+		t.Errorf("percent style is %q, want 0.0%% (%s)", got, want)
+	}
+}

@@ -67,9 +67,15 @@ func (ix *index) overview() Overview {
 	}
 	var dsCap, dsFree int64
 	var dsLow, dsUnknown, dsDown int
+	// A datastore several vCenters mount (the same URL, such as NFS) is
+	// listed once per vCenter in a combined scan, but its space is one.
+	spaced := map[string]bool{}
 	for _, d := range inv.Datastores {
-		dsCap += d.CapacityBytes
-		dsFree += d.FreeBytes
+		if d.URL == "" || !spaced[d.URL] {
+			spaced[d.URL] = true
+			dsCap += d.CapacityBytes
+			dsFree += d.FreeBytes
+		}
 		if !d.Accessible { // critical in findings (ds-down), whatever capacity it last reported
 			dsDown++
 		} else if d.CapacityBytes <= 0 { // not reported: not full
@@ -100,8 +106,8 @@ func (ix *index) overview() Overview {
 		Findings:    len(fs),
 		Attention:   attention(fs),
 		KPIs: []KPI{
-			{"Virtual machines", strconv.Itoa(on + off), strconv.Itoa(on) + " on · " + strconv.Itoa(off) + " off", "vms",
-				nonEmpty(Part{"on", on, ToneOK}, Part{"off", off, ToneMuted})},
+			{"Virtual machines", strconv.Itoa(on + off), strconv.Itoa(on) + " on · " + strconv.Itoa(off) + " off or suspended", "vms",
+				nonEmpty(Part{"on", on, ToneOK}, Part{"off or suspended", off, ToneMuted})},
 			{"ESXi hosts", strconv.Itoa(len(inv.Hosts)), plural(len(inv.Clusters), "cluster", "clusters") + " · " + strconv.Itoa(eos) + " out of support", "hosts",
 				nonEmpty(Part{"connected", hostsUp, ToneOK}, Part{"maintenance", hostsMaint, ToneWarn}, Part{"disconnected", hostsDown, ToneCrit})},
 			{"Datastores", strconv.Itoa(len(inv.Datastores)), pctString(float64(dsCap-dsFree), float64(dsCap)) + " used · " + strconv.Itoa(dsLow+dsCrit) + " under 15% free", "datastores",
@@ -115,10 +121,11 @@ func (ix *index) overview() Overview {
 	}
 	for i := range inv.Clusters {
 		c := &inv.Clusters[i]
-		t := ix.totals(c.Name)
+		key := ix.clusterKeyOf(c)
+		t := ix.totals(key)
 		ov.Clusters = append(ov.Clusters, Capacity{
 			Name:    c.Name,
-			Meta:    plural(len(ix.hostsByCl[c.Name]), "host", "hosts") + " · " + plural(t.vms, "VM", "VMs"),
+			Meta:    plural(len(ix.hostsByCl[key]), "host", "hosts") + " · " + plural(t.vms, "VM", "VMs"),
 			CPU:     wholePct(float64(t.cpuUsed), float64(t.cpuCap)),
 			Memory:  wholePct(float64(t.memUsedMB*mib), float64(t.memBytes)),
 			Storage: wholePct(float64(t.dsUsed), float64(t.dsCap)),

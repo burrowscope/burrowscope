@@ -45,7 +45,7 @@ var specs = []spec{
 	// Compute
 	{"vms", GroupCompute, "Virtual machines", "vInfo",
 		"Every VM with power state, placement, size, guest OS and Tools state. The starting point for most audits and migration plans.",
-		[]string{"Name", "Power", "Cluster", "Host", "vCPU", "Memory", "Provisioned", "Guest OS", "Tools"}, (*index).vmRows},
+		[]string{"Name", "Power", "Cluster", "Host", "vCPU", "Memory", "Provisioned", "In use", "Guest OS", "Tools"}, (*index).vmRows},
 	{"cpu", GroupCompute, "vCPU allocation", "vCPU",
 		"Sockets, cores, reservations and limits per VM. Find oversized VMs and odd socket layouts.",
 		[]string{"VM", "vCPU", "Sockets", "Cores/socket", "Reservation", "Limit", "Shares", "Hot add", "Usage"}, (*index).cpuRows},
@@ -129,8 +129,8 @@ var specs = []spec{
 		"CPU, memory and storage ratios per cluster, computed from VM, host and datastore data.",
 		[]string{"Cluster", "vCPU : pCore", "vRAM : pRAM", "Provisioned : capacity", "Status"}, (*index).overcommitRows},
 	{"poweredoff", GroupHealth, "Powered-off VMs", "vInfo",
-		"VMs that are off and the space they hold. Old configuration changes hint at forgotten VMs.",
-		[]string{"VM", "Last config change", "Provisioned", "Datastore", "Annotation"}, (*index).poweredOffRows},
+		"VMs that are off or suspended and the datastore space they use (In use; Provisioned also counts what thin disks may grow to). Old configuration changes hint at forgotten VMs.",
+		[]string{"VM", "Power", "Last config change", "In use", "Provisioned", "Datastore", "Annotation"}, (*index).poweredOffRows},
 
 	// Compliance
 	{"licenses", GroupCompliance, "Licenses", "vLicense",
@@ -173,7 +173,7 @@ func (ix *index) vmRows() []Row {
 		tools, tone := toolsState(vm)
 		rows = append(rows, row(func() []Section { return ix.vmDetail(vm) },
 			txt(vm.Name), powerCell(vm.PowerState, vm.Template), txt(vm.Cluster), txt(vm.Host),
-			intCell(int64(vm.VCPU)), mbCell(vm.MemoryMB), bytesCell(vm.ProvisionedBytes),
+			intCell(int64(vm.VCPU)), mbCell(vm.MemoryMB), bytesCell(vm.ProvisionedBytes), bytesCell(vm.UsedBytes),
 			txt(guest), toned(tools, tone)))
 	}
 	return rows
@@ -257,10 +257,47 @@ type clusterTotals struct {
 	datastores         []*inventory.Datastore
 }
 
+// standaloneLabel names the row of a vCenter's hosts outside any cluster,
+// so a scan of standalone ESXi hosts still gets its ratios.
+const standaloneLabel = "(standalone hosts)"
+
+// clusterGroup is one row of the per-cluster views and findings: a
+// cluster, or (c nil) one vCenter's standalone hosts.
+type clusterGroup struct {
+	key clusterKey
+	c   *inventory.Cluster
+}
+
+func (g clusterGroup) name() string {
+	if g.c == nil {
+		return standaloneLabel
+	}
+	return g.c.Name
+}
+
+// clusterGroups lists the clusters in inventory order, then one group of
+// standalone hosts per vCenter that has any.
+func (ix *index) clusterGroups() []clusterGroup {
+	out := make([]clusterGroup, 0, len(ix.inv.Clusters)+1)
+	for i := range ix.inv.Clusters {
+		c := &ix.inv.Clusters[i]
+		out = append(out, clusterGroup{ix.clusterKeyOf(c), c})
+	}
+	seen := map[string]bool{}
+	for i := range ix.inv.Hosts {
+		h := &ix.inv.Hosts[i]
+		if h.Cluster == "" && !seen[h.Origin] {
+			seen[h.Origin] = true
+			out = append(out, clusterGroup{clusterKey{h.Origin, ""}, nil})
+		}
+	}
+	return out
+}
+
 // totals sums a cluster's hosts, VMs and datastores. It is memoized by
-// name: several views and the overview ask for every cluster, and
-// clusters can share a name, so recounting would be clusters × hosts.
-func (ix *index) totals(cluster string) clusterTotals {
+// key: several views and the overview ask for every cluster, and
+// clusters can share a key, so recounting would be clusters × hosts.
+func (ix *index) totals(cluster clusterKey) clusterTotals {
 	if t, ok := ix.tot[cluster]; ok {
 		return t
 	}
@@ -276,7 +313,8 @@ func (ix *index) totals(cluster string) clusterTotals {
 	}
 	for name := range hostSet {
 		for _, vm := range ix.vmsByHost[name] {
-			if vm.Template {
+			// Host names repeat across the vCenters of a combined scan.
+			if vm.Template || vm.Origin != cluster.origin {
 				continue
 			}
 			t.vms++
@@ -298,13 +336,32 @@ func (ix *index) totals(cluster string) clusterTotals {
 
 func (ix *index) clusterRows() []Row {
 	var rows []Row
-	for i := range ix.inv.Clusters {
-		c := &ix.inv.Clusters[i]
-		t := ix.totals(c.Name)
+	for _, g := range ix.clusterGroups() {
+		c, t, hosts := g.c, ix.totals(g.key), ix.hostsByCl[g.key]
 		r := float64(t.vcpu) / float64(max(t.cores, 1))
 		vcpuRatio := ratioCell(float64(t.vcpu), float64(t.cores))
 		if r > cpuOvercommitWarn {
 			vcpuRatio.Tone = ToneWarn
+		}
+		capacity := Section{Title: "Capacity", Fields: fields(
+			"CPU", fmtMHz(t.cpuUsed)+" of "+fmtMHz(t.cpuCap)+" used",
+			"Memory", fmtMB(t.memUsedMB)+" of "+fmtBytes(t.memBytes)+" used",
+			"Storage", fmtBytes(t.dsUsed)+" of "+fmtBytes(t.dsCap)+" used",
+			"vCPU : pCore (powered-on)", ratio(float64(t.vcpu), float64(t.cores)),
+			"vRAM : pRAM (powered-on)", ratio(float64(t.vramMB*mib), float64(t.memBytes)),
+		)}
+		datastores := func() Section {
+			ds := Section{Title: "Datastores", Columns: []string{"Datastore", "Capacity", "Free %"}, Empty: "None"}
+			for _, d := range t.datastores {
+				ds.Rows = append(ds.Rows, []Cell{txt(d.Name), bytesCell(d.CapacityBytes), freePctCell(d.FreeBytes, d.CapacityBytes, 10, 15)})
+			}
+			return ds
+		}
+		if c == nil { // standalone hosts: no HA, DRS or EVC to show
+			detail := func() []Section { return []Section{capacity, hostListSection(hosts), datastores()} }
+			rows = append(rows, row(detail,
+				txt(g.name()), intCell(int64(len(hosts))), intCell(int64(t.vms)), txt(""), txt(""), txt(""), vcpuRatio))
+			continue
 		}
 		ha := toned(onOff(c.HAEnabled), ToneOK)
 		if !c.HAEnabled {
@@ -319,10 +376,6 @@ func (ix *index) clusterRows() []Row {
 		// Built when opened: clusters can share a name, and each would
 		// list every host and datastore of that name.
 		detail := func() []Section {
-			ds := Section{Title: "Datastores", Columns: []string{"Datastore", "Capacity", "Free %"}, Empty: "None"}
-			for _, d := range t.datastores {
-				ds.Rows = append(ds.Rows, []Cell{txt(d.Name), bytesCell(d.CapacityBytes), freePctCell(d.FreeBytes, d.CapacityBytes, 10, 15)})
-			}
 			return []Section{
 				{Title: "Configuration", Fields: fields(
 					"HA", onOff(c.HAEnabled),
@@ -332,15 +385,9 @@ func (ix *index) clusterRows() []Row {
 					"Hosts (effective)", strconv.Itoa(c.Hosts)+" ("+strconv.Itoa(c.EffectiveHosts)+")",
 					"Managed object ID", c.MoRef,
 				)},
-				{Title: "Capacity", Fields: fields(
-					"CPU", fmtMHz(t.cpuUsed)+" of "+fmtMHz(t.cpuCap)+" used",
-					"Memory", fmtMB(t.memUsedMB)+" of "+fmtBytes(t.memBytes)+" used",
-					"Storage", fmtBytes(t.dsUsed)+" of "+fmtBytes(t.dsCap)+" used",
-					"vCPU : pCore (powered-on)", ratio(float64(t.vcpu), float64(t.cores)),
-					"vRAM : pRAM (powered-on)", ratio(float64(t.vramMB*mib), float64(t.memBytes)),
-				)},
-				hostListSection(ix.hostsByCl[c.Name]),
-				ds,
+				capacity,
+				hostListSection(hosts),
+				datastores(),
 			}
 		}
 		rows = append(rows, row(detail,
@@ -455,8 +502,8 @@ func (ix *index) datastoreRows() []Row {
 func (ix *index) datastoreDetail(d *inventory.Datastore) []Section {
 	free, prov := fmtBytes(d.FreeBytes), fmtBytes(d.ProvisionedBytes())
 	if d.CapacityBytes > 0 {
-		free += " (" + pctString(float64(d.FreeBytes), float64(d.CapacityBytes)) + ")"
-		prov += " (" + pctString(float64(d.ProvisionedBytes()), float64(d.CapacityBytes)) + " of capacity)"
+		free += " (" + pctText(freePct(d.FreeBytes, d.CapacityBytes)) + ")"
+		prov += " (" + pctText(provisionedPct(d)) + " of capacity)"
 	} else {
 		free = "Unknown"
 	}
@@ -860,9 +907,8 @@ func (ix *index) hwRows() []Row {
 
 func (ix *index) overcommitRows() []Row {
 	var rows []Row
-	for i := range ix.inv.Clusters {
-		c := &ix.inv.Clusters[i]
-		t := ix.totals(c.Name)
+	for _, g := range ix.clusterGroups() {
+		t := ix.totals(g.key)
 		cpuR := float64(t.vcpu) / float64(max(t.cores, 1))
 		memR := float64(t.vramMB*mib) / float64(max(t.memBytes, 1))
 		stoR := float64(t.provisioned) / float64(max(t.dsCap, 1))
@@ -892,10 +938,10 @@ func (ix *index) overcommitRows() []Row {
 					"Datastore capacity", fmtBytes(t.dsCap),
 					"Warning thresholds", "vCPU > 4 : 1, vRAM > 1.5 : 1, storage > 1 : 1",
 				)},
-				hostListSection(ix.hostsByCl[c.Name]),
+				hostListSection(ix.hostsByCl[g.key]),
 			}
 		}
-		rows = append(rows, row(detail, txt(c.Name), cpu, mem, sto, status))
+		rows = append(rows, row(detail, txt(g.name()), cpu, mem, sto, status))
 	}
 	return rows
 }
@@ -903,14 +949,16 @@ func (ix *index) overcommitRows() []Row {
 func (ix *index) poweredOffRows() []Row {
 	var rows []Row
 	for _, vm := range ix.liveVMs() {
-		if vm.PowerState != "poweredOff" {
+		// Everything not running, as the Overview counts it "off".
+		if vm.PoweredOn() {
 			continue
 		}
 		changed := dateCell(vm.ConfigChanged)
 		if d := days(ix.now, vm.ConfigChanged); d > hostUptimeDays && !vm.ConfigChanged.IsZero() {
 			changed.Tone = ToneWarn
 		}
-		rows = append(rows, row(func() []Section { return ix.vmDetail(vm) }, txt(vm.Name), changed, bytesCell(vm.ProvisionedBytes), txt(vm.Datastore), txt(vm.Annotation)))
+		rows = append(rows, row(func() []Section { return ix.vmDetail(vm) }, txt(vm.Name), powerCell(vm.PowerState, vm.Template), changed,
+			bytesCell(vm.UsedBytes), bytesCell(vm.ProvisionedBytes), txt(vm.Datastore), txt(vm.Annotation)))
 	}
 	return rows
 }

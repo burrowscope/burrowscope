@@ -68,7 +68,7 @@ docker run --rm --name burrowscope -p 127.0.0.1:7600:7600 \
 docker logs burrowscope 2>&1 | grep token=   # your private link
 ```
 
-A 21 MB image with only the binary, run as a non-root user with nothing
+An image of about 22 MB with only the binary, run as a non-root user with nothing
 writable. Details: [docs/container.md](docs/container.md).
 
 ## Requirements

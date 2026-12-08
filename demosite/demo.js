@@ -24,7 +24,19 @@
 
   const realFetch = window.fetch.bind(window);
   let data = null;
-  const load = () => (data ??= realFetch('demo-data.json').then((r) => r.json()));
+  // A failed load is forgotten, so the app's Retry fetches it again.
+  const load = () => (data ??= realFetch('demo-data.json')
+    .then((r) => {
+      if (!r.ok) throw new Error('Could not load the demo data (' + r.status + ').');
+      return r.json();
+    })
+    .then((d) => {
+      banner(d);
+      return d;
+    }, (err) => {
+      data = null;
+      throw err;
+    }));
   // The snapshot being shown: demo-data.json's own, or a scene's.
   let shown = null;
   const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -57,10 +69,12 @@
   // A notice in the app's toast style, for actions that need your own data.
   function notice(message) {
     document.querySelector('.toast')?.remove();
+    // In an open modal dialog (e.g. a Pro one), or it would be hidden behind it.
+    const host = [...document.querySelectorAll('dialog')].filter((d) => d.matches(':modal')).pop() || document.body;
     const t = el('div', 'toast');
     t.setAttribute('role', 'alert');
     t.append(el('span', '', message));
-    document.body.append(t);
+    host.append(t);
     setTimeout(() => t.remove(), 8000);
   }
 
@@ -127,6 +141,7 @@
   };
 
   function banner(d) {
+    if (document.querySelector('.demo-banner')) return;
     const bar = el('div', 'demo-banner');
     bar.setAttribute('role', 'note');
     bar.setAttribute('aria-label', 'Demo');
@@ -168,6 +183,6 @@
 
   document.addEventListener('DOMContentLoaded', () => {
     if (location.protocol === 'file:') return needsServer();
-    load().then(banner);
+    load().catch(() => { /* the app shows the error and a Retry button */ });
   });
 })();

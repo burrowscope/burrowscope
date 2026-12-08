@@ -85,10 +85,28 @@ func TestCollectAgainstSimulator(t *testing.T) {
 			t.Errorf("VM %q missing basics: host=%q vcpu=%d mem=%d", vm.Name, vm.Host, vm.VCPU, vm.MemoryMB)
 		}
 	}
+	clusterRefs := map[string]string{} // cluster MoRef -> name
+	for _, c := range inv.Clusters {
+		clusterRefs[c.MoRef] = c.Name
+	}
+	clustered := 0
 	for _, h := range inv.Hosts {
 		if h.Version == "" || h.CPUCores == 0 {
 			t.Errorf("host %q missing basics: %+v", h.Name, h)
 		}
+		// A clustered host names its cluster by reference too, and it is
+		// the cluster of that name.
+		if h.Cluster != "" {
+			clustered++
+			if name, ok := clusterRefs[h.ClusterMoRef]; !ok || name != h.Cluster {
+				t.Errorf("host %q: cluster %q, reference %q", h.Name, h.Cluster, h.ClusterMoRef)
+			}
+		} else if h.ClusterMoRef != "" {
+			t.Errorf("standalone host %q has a cluster reference %q", h.Name, h.ClusterMoRef)
+		}
+	}
+	if clustered == 0 {
+		t.Error("the simulator should have clustered hosts")
 	}
 }
 
