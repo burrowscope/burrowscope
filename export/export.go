@@ -24,12 +24,15 @@ func CSV(w io.Writer, v report.View) error {
 		return err
 	}
 	cw := csv.NewWriter(w)
-	if err := cw.Write(v.Columns); err != nil {
+	header := v.Header()
+	if err := cw.Write(header); err != nil {
 		return err
 	}
-	rec := make([]string, len(v.Columns))
-	for _, r := range v.Rows {
-		for i, c := range r.Cells {
+	rec := make([]string, len(header))
+	var cells []report.Cell
+	for ri := range v.Rows {
+		cells = v.RowCells(ri, cells)
+		for i, c := range cells {
 			rec[i] = csvText(c)
 		}
 		if err := cw.Write(rec); err != nil {

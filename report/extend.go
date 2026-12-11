@@ -13,6 +13,24 @@ import (
 // edition). It exposes the building blocks and formatting the built-in
 // views use, so added views look the same.
 
+// New is a report of the given Overview and views, for an edition that
+// makes a report itself (edition.ReportCombiner). Later views with the ID
+// of an earlier one replace it, as with AddView.
+func New(overview Overview, views ...View) *Report {
+	r := &Report{Overview: overview, byID: make(map[string]int, len(views))}
+	for _, v := range views {
+		r.AddView(v)
+	}
+	return r
+}
+
+// BuildOverview is Build's Overview alone, without building any view:
+// for an edition that makes the views itself (e.g. one per vCenter) and
+// only needs the Overview of the whole scan.
+func BuildOverview(inv *inventory.Inventory, now time.Time) Overview {
+	return newIndex(inv, now).overview()
+}
+
 // AddView appends a view; it shows up in the sidebar under its Group.
 // A view whose ID already exists replaces it.
 func (r *Report) AddView(v View) {

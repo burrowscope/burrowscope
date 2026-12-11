@@ -28,6 +28,11 @@ type Inventory struct {
 	DVPortGroups  []DVPortGroup   `json:"dvPortGroups"`
 	Licenses      []License       `json:"licenses"`
 	Files         []DatastoreFile `json:"files"`
+	// FilesUnlisted names the datastores whose files are not in Files,
+	// and why, when listing them partly failed: Files (and the orphans
+	// found in it) is then incomplete. Empty when every datastore was
+	// listed, or when the views weren't collected at all (NotCollected).
+	FilesUnlisted []UnlistedDatastore `json:"filesUnlisted,omitempty"`
 
 	// Sources lists the scans a combined scan was made from, one per
 	// vCenter, and objects name theirs in Origin (Source.InstanceID, or
@@ -434,6 +439,16 @@ type DatastoreFile struct {
 	Modified  time.Time `json:"modified"`
 	// Orphan is non-empty when no inventory object references the file.
 	Orphan string `json:"orphan,omitempty"`
+}
+
+// UnlistedDatastore is a datastore whose files could not be listed.
+type UnlistedDatastore struct {
+	// Origin names the vCenter this came from in a combined scan (see
+	// Inventory.Sources); empty in a scan of one vCenter.
+	Origin    string `json:"origin,omitempty"`
+	Datastore string `json:"datastore"`
+	// Reason says why, in words for the user.
+	Reason string `json:"reason"`
 }
 
 // MaskLicenseKey keeps only the last group of a license key.

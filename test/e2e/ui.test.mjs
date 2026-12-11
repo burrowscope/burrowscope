@@ -210,8 +210,9 @@ test('row detail shows more than the table columns', async () => {
 
 test('filter and sort', async () => {
   await page.fill('.search input', 'sql');
-  assert.equal((await page.$$('table.grid:not(.mini) tbody tr.row')).length, 3);
+  await page.waitForFunction(() => document.querySelectorAll('table.grid:not(.mini) tbody tr.row').length === 3, null, { timeout: 3000 });
   await page.fill('.search input', '');
+  await page.waitForFunction(() => document.querySelectorAll('table.grid:not(.mini) tbody tr.row').length > 3, null, { timeout: 3000 });
   await page.click('th >> text=vCPU');
   assert.equal((await page.textContent('table.grid tbody tr.row >> nth=0 >> td >> nth=4')).trim(), '2');
 });
@@ -655,6 +656,182 @@ test('a long view: Show more keeps focus in the table; text sorts after numbers 
   }
 });
 
+test('typing in the filter filters once when typing pauses, and does not sort again', async () => {
+  const total = 2000;
+  await page.route('**/api/views/datastores', async (route) => {
+    const res = await route.fetch();
+    const v = await res.json();
+    const base = v.rows[0];
+    v.rows = Array.from({ length: total }, (_, i) => ({ ...base, cells: base.cells.map((c, j) => (j === 0 ? { t: 'zz-' + i } : c)) }));
+    await route.fulfill({ response: res, json: v });
+  });
+  try {
+    await page.evaluate(() => { location.hash = '#/view/datastores'; });
+    await page.reload(); // not the view cached by an earlier test
+    await page.waitForSelector('table.grid tbody tr.row');
+    await page.click('.th-btn >> nth=0'); // sorted by a text column
+    // Count the work each keystroke costs: a collator per sort, a
+    // substring test per row filtered.
+    await page.evaluate(() => {
+      const orig = { Collator: Intl.Collator, includes: String.prototype.includes };
+      const calls = { collators: 0, includes: 0 };
+      window.__work = { orig, calls };
+      Intl.Collator = function (...a) { calls.collators++; return new orig.Collator(...a); };
+      String.prototype.includes = function (...a) { calls.includes++; return orig.includes.apply(this, a); };
+    });
+    try {
+      await page.focus('.search input');
+      await page.keyboard.type('zz-1', { delay: 20 }); // faster than the pause
+      await page.waitForFunction(() => /rows? match/.test(document.querySelector('.live-status[role=status]')?.textContent), null, { timeout: 3000 });
+      await new Promise((r) => setTimeout(r, 400)); // nothing else is still to come
+    } finally {
+      const calls = await page.evaluate(() => {
+        Intl.Collator = window.__work.orig.Collator;
+        String.prototype.includes = window.__work.orig.includes;
+        return window.__work.calls;
+      });
+      assert.equal(calls.collators, 0, 'the sorted view was sorted again');
+      assert.ok(calls.includes < total * 1.5, `filtered more than once: ${calls.includes} substring tests for ${total} rows`);
+    }
+    // zz-1, zz-10..19, zz-100..199, zz-1000..1999
+    assert.equal(await page.textContent('.live-status[role=status]'), '1111 rows match');
+    assert.match(await page.textContent('.table-foot'), /1111 matching \(2000 total\)/);
+    const names = await page.$$eval('table.grid tbody tr.row', (rs) => rs.slice(0, 3).map((r) => r.cells[0].textContent));
+    assert.deepEqual(names, ['zz-1', 'zz-10', 'zz-11'], 'still sorted');
+  } finally {
+    await page.fill('.search input', '');
+    await page.unroute('**/api/views/datastores');
+  }
+});
+
+test('views kept for quick switching are bounded: the least recently shown are dropped', async () => {
+  const views = await page.evaluate(async () => {
+    const res = await fetch('/api/views', { headers: { Authorization: 'Bearer ' + sessionStorage.getItem('burrowscope.token') } });
+    return (await res.json()).filter((v) => v.collected).map((v) => ({ id: v.id, label: v.label }));
+  });
+  assert.ok(views.length >= 16, 'enough views in the demo');
+  const [big1, big2, ...small] = views;
+  // Two views of ~800,000 cells each: more than the cache keeps together.
+  const inflate = async (route) => {
+    const res = await route.fetch();
+    const v = await res.json();
+    v.rows = Array.from({ length: Math.ceil(800_000 / v.columns.length) }, () => v.rows[0]);
+    await route.fulfill({ response: res, json: v });
+  };
+  for (const v of [big1, big2]) await page.route('**/api/views/' + v.id, inflate);
+  const fetched = {};
+  const onRequest = (r) => {
+    const m = new URL(r.url()).pathname.match(/^\/api\/views\/([\w-]+)$/);
+    if (m) fetched[m[1]] = (fetched[m[1]] || 0) + 1;
+  };
+  const open = async (v) => {
+    await page.evaluate((id) => { location.hash = '#/view/' + id; }, v.id);
+    await page.waitForFunction((label) => document.querySelector('.view-head h1')?.textContent === label, v.label);
+  };
+  try {
+    await page.evaluate(() => { location.hash = '#/overview'; });
+    await page.reload(); // start with nothing cached
+    await page.waitForSelector('text=Needs attention');
+    page.on('request', onRequest);
+    await open(big1);
+    await open(big2);
+    await open(big1);
+    assert.equal(fetched[big1.id], 2, 'the large view not shown last was dropped');
+    // At most 12 views: big1 goes when the twelfth small one arrives.
+    for (const v of small.slice(0, 12)) await open(v);
+    await open(small[0]); // shown again: now the most recent
+    await open(small[12]); // pushes out the least recently shown: small[1]
+    await open(small[1]);
+    await open(small[0]);
+    assert.equal(fetched[small[0].id], 1, 'a recently shown view is kept');
+    assert.equal(fetched[small[1].id], 2, 'the least recently shown view was dropped');
+    await open(big1);
+    assert.equal(fetched[big1.id], 3);
+    // Back still works, from the cache or the server.
+    await page.goBack();
+    await page.waitForFunction((label) => document.querySelector('.view-head h1')?.textContent === label, small[0].label);
+    await page.goBack();
+    await page.waitForFunction((label) => document.querySelector('.view-head h1')?.textContent === label, small[1].label);
+    assert.ok(await page.locator('table.grid tbody tr.row').count() > 0);
+  } finally {
+    page.off('request', onRequest);
+    for (const v of [big1, big2]) await page.unroute('**/api/views/' + v.id);
+  }
+  await page.evaluate(() => { location.hash = '#/overview'; });
+  await page.reload(); // not the inflated views
+  await page.waitForSelector('text=Needs attention');
+});
+
+test('a view with a lead column shows it first, the same for each run of rows', async () => {
+  await page.route('**/api/views/hosts', async (route) => {
+    const res = await route.fetch();
+    const v = await res.json();
+    await route.fulfill({ response: res, json: { ...v, lead: { column: 'vCenter', values: [{ t: 'vc-one' }, { t: 'vc-two' }], starts: [0, 2] } } });
+  });
+  try {
+    await page.evaluate(() => { location.hash = '#/overview'; });
+    await page.reload(); // not the view cached by an earlier test
+    await page.evaluate(() => { location.hash = '#/view/hosts'; });
+    await page.waitForSelector('table.grid tbody tr.row');
+    assert.equal((await page.textContent('table.grid thead th')).trim(), 'vCenter');
+    const firsts = await page.$$eval('table.grid tbody tr.row', (rs) => rs.slice(0, 3).map((r) => r.cells[0].textContent));
+    assert.deepEqual(firsts, ['vc-one', 'vc-one', 'vc-two']);
+    await page.fill('.search input', 'vc-two');
+    await page.waitForFunction(() => /rows? match/.test(document.querySelector('.live-status[role=status]')?.textContent));
+    assert.ok(await page.locator('table.grid tbody tr.row').count() > 0, 'the lead is searched like any cell');
+  } finally {
+    await page.fill('.search input', '');
+    await page.unroute('**/api/views/hosts');
+  }
+  await page.evaluate(() => { location.hash = '#/overview'; });
+  await page.reload();
+  await page.waitForSelector('text=Needs attention');
+});
+
+test('a view missing some datastores says it is incomplete', async () => {
+  const partial = 'Incomplete: the files on 2 datastores could not be listed.';
+  await page.route('**/api/views/files', async (route) => {
+    const res = await route.fetch();
+    await route.fulfill({ response: res, json: { ...(await res.json()), partial } });
+  });
+  try {
+    await page.evaluate(() => { location.hash = '#/view/files'; });
+    await page.waitForSelector('.view-head h1:has-text("Datastore files")');
+    assert.equal(await page.textContent('.notice[role=note] span'), partial);
+  } finally {
+    await page.unroute('**/api/views/files');
+  }
+  await page.evaluate(() => { location.hash = '#/view/vms'; });
+  await page.waitForSelector('.view-head h1:has-text("Virtual machines")');
+  assert.equal(await page.locator('.notice').count(), 0, 'a complete view has no notice');
+});
+
+test('a refresh whose vCenter session expired leaves the scan open, no longer live', async () => {
+  let live = true;
+  await page.route('**/api/state', async (route) => {
+    const res = await route.fetch();
+    await route.fulfill({ response: res, json: { ...(await res.json()), live } });
+  });
+  await page.route('**/api/refresh', (route) => {
+    live = false;
+    return route.fulfill({ status: 502, contentType: 'application/json', body: '{"error":"Your vCenter session has expired. Connect again."}' });
+  });
+  try {
+    await page.reload();
+    await page.waitForSelector('.topbar .icon-btn[aria-label="Refresh"]');
+    await page.click('.topbar .icon-btn[aria-label="Refresh"]');
+    await page.waitForSelector('.toast:has-text("session has expired")');
+    assert.equal(await page.locator('.topbar .icon-btn[aria-label="Refresh"]').count(), 0, 'Refresh still offered');
+    await page.click('.toast .icon-btn');
+    expectConsole(/status of 502/);
+  } finally {
+    await page.unroute('**/api/state');
+    await page.unroute('**/api/refresh');
+  }
+  await page.reload();
+  await page.waitForSelector('.view-head h1');
+});
+
 test('the table header stays in view while the rows scroll', async () => {
   await page.evaluate(() => { location.hash = '#/view/vms'; });
   await page.waitForSelector('.view-head h1:has-text("Virtual machines")');
@@ -867,6 +1044,60 @@ test('Connect runs once: the button is disabled and the page inert while it runs
   } finally {
     release();
     await page.unroute('**/api/connect');
+    while (consoleErrors.some((e) => /status of 502/.test(e))) expectConsole(/status of 502/);
+  }
+  await page.click('.toast .icon-btn');
+  await page.click('text=Explore with demo data');
+  await page.waitForSelector('text=Needs attention');
+});
+
+test('a scan longer than the server waits is followed until it ends, and can be cancelled', async () => {
+  await closeScan();
+  let phase = 'running';
+  let polls = 0;
+  let cancels = 0;
+  const running = { status: 202, json: { scanning: true, id: '7', server: 'vcsa.lab' } };
+  const ids = [];
+  await page.route('**/api/connect', (route) => route.fulfill(running));
+  await page.route('**/api/scan/cancel?*', (route) => { cancels++; ids.push(new URL(route.request().url()).searchParams.get('id')); phase = 'cancelled'; return route.fulfill(running); });
+  await page.route('**/api/scan?*', async (route) => {
+    polls++;
+    ids.push(new URL(route.request().url()).searchParams.get('id'));
+    if (phase === 'cancelled') return route.fulfill({ status: 502, json: { error: 'The scan was cancelled.' } });
+    if (phase === 'done') { // loaded: the answer is the state, as /api/demo's
+      return route.fulfill({ response: await route.fetch({ url: origin + '/api/demo', method: 'POST' }) });
+    }
+    return route.fulfill(running);
+  });
+  const submit = async () => {
+    await page.fill('#f-server', 'vcsa.lab');
+    await page.fill('#f-user', 'ro@vsphere.local');
+    await page.fill('#f-pass', 'pw');
+    await page.click('button:has-text("Connect and scan")');
+    await page.waitForSelector('.overlay');
+  };
+  try {
+    await submit();
+    await waitFor(() => polls >= 2, 'the page following the scan');
+    assert.ok(await page.isVisible('.overlay'), 'still busy while the scan runs');
+    phase = 'done';
+    await page.waitForSelector('text=Needs attention');
+    assert.equal(await page.locator('.overlay').count(), 0);
+
+    await closeScan();
+    phase = 'running';
+    polls = 0;
+    await submit();
+    await waitFor(() => polls >= 1, 'the page following the scan');
+    await page.click('.overlay button:has-text("Cancel")');
+    await page.waitForSelector('.toast:has-text("The scan was cancelled.")');
+    assert.equal(cancels, 1);
+    assert.ok(ids.length > 0 && ids.every((id) => id === '7'), 'followed and cancelled by its id: ' + ids);
+    assert.equal(await page.locator('.overlay').count(), 0);
+    assert.ok(await page.isVisible('text=Connect to vCenter or ESXi'));
+  } finally {
+    for (const p of ['**/api/connect', '**/api/scan/cancel?*', '**/api/scan?*']) await page.unroute(p);
+    await page.evaluate(() => localStorage.removeItem('burrowscope.recent'));
     while (consoleErrors.some((e) => /status of 502/.test(e))) expectConsole(/status of 502/);
   }
   await page.click('.toast .icon-btn');

@@ -54,6 +54,27 @@ key → name). Optional sections (licenses, pools, distributed switches) that
 fail for lack of privileges are recorded in `NotCollected` and shown as
 "not collected" instead of failing the scan.
 
+VMs and hosts, the two large sections, are read by property path (only
+the parts of `config`, `runtime`, `guest` and `summary` the conversion
+uses; the whole of them, with a VM's advanced settings or a host's SCSI
+topology, is tens of KiB per object) and a page of 500 objects at a time
+(`retrievePages`). Each page is converted before the next is requested, so
+vCenter's answer for every VM is never held at once. On vcsim with 2,000
+VMs carrying 200 advanced settings each, this cut the scan's peak heap
+from +801 MiB to +156 MiB. `TestNarrowPagedReadMatchesWholeObjects`
+checks that the inventory is the same as reading whole objects at once.
+
+A connect or Refresh scan runs as a server job (`scanJob`), not in the
+request that started it, so a reverse proxy's request timeout (or the page
+going away) doesn't stop it. It has its own 15 min deadline; the user can
+cancel it (`POST /api/scan/cancel?id=…`), and shutdown cancels it and waits for
+it to log out. The request waits up to 20 s for it and answers as before;
+after that it answers 202 `{"scanning": true, "id": …}`, and the SPA
+follows the scan with `GET /api/scan?id=…` (once a second; an id other
+than the latest scan's is not found), which answers 202 while it
+runs and then what the request would have: the state, or the error. One
+scan runs at a time, as before (`busy`).
+
 Datastore files are listed **after the scan is loaded**, because large
 datastores can take many minutes:
 - `Collect` returns the inventory with the *files* and *orphans* views
@@ -65,6 +86,13 @@ datastores can take many minutes:
 - `FileScan.Run` returns a *copy* of the inventory, and the server swaps it
   in only if that scan is still loaded. A newer scan, Disconnect or
   shutdown cancels it.
+- What was listed is kept even when some datastores weren't (denied,
+  failed, over their 5 min, or not reached in the 30 min): those go in
+  `Inventory.FilesUnlisted` with a reason, and the report sets
+  `View.Partial` (and `Summary.Partial`) on *files*, *orphans* and
+  *health*, adds an Overview attention item, ends their Excel sheets with
+  a note row and names their CSV `…-partial-…`. Only when nothing was
+  listed are the views marked not collected.
 
 Each accessible datastore is searched with the datastore browser (4 in
 parallel, 5 min timeout each), with one log line per datastore. Files are
@@ -108,7 +136,17 @@ files arriving, an edition extension changing it). A stale `rev` gets 412, and t
 view instead of showing another row's detail. Details are most of a view's
 size, and one VM's detail used to be built for every view that lists the
 VM. With 20,000 VMs this took the report build from 1.7 s to 0.15 s, and
-the VMs view from 44 MB to 3 MB. A detail that lists other objects by
+the VMs view from 44 MB to 3 MB. Scan data (overview, views, row details,
+CSV and JSON exports) is gzipped when the browser accepts it (`gzipped`);
+see docs/security.md for why responses with the token never are. The SPA
+filters a view once typing pauses (150 ms) and keeps the last sort's row
+order, so filtering a sorted view of 100,000s of rows doesn't sort it again.
+It keeps the views it has loaded for quick switching, least recently shown
+dropped first: at most 12 views and 1,500,000 cells together (the view on
+screen always stays). With 30,000 VMs, visiting every view used to leave
+370 MiB of JS heap; now 44 MiB (135 MiB at most, on the 360,000-row
+*Datastore files*).
+A detail that lists other objects by
 name (a datastore's VMs, a cluster's hosts) must be built inside that
 function too: names need not be unique in a scan, and n same-named
 datastores with n VMs would otherwise build n² cells.
@@ -154,13 +192,26 @@ The server calls the extension through `edition.Host`: the loaded scan,
 busy check, and `DecodeScan` (the import checks). An extension that also
 implements `edition.Flagger` adds command-line flags.
 
-Three more optional interfaces let an extension hold scans of its own (Pro's
+Four more optional interfaces let an extension hold scans of its own (Pro's
 several vCenters):
 - `edition.Combiner`: the server reports on what `Combine` makes of the
   loaded scan. Exports, Save scan and the source shown use that too.
+- `edition.ReportCombiner`: a Combiner that also makes the report of the
+  scan `Combine` returned (`CombinedReport`), so the server doesn't build
+  one only for `Augment` to replace it; nil has the server build it. For
+  that, `report.New` makes a report of given views, `report.BuildOverview`
+  builds the Overview alone (no views: at 4 × 30,000 VMs 0.23 s and 83 MiB
+  allocated instead of 2.2 s and 2.3 GiB), and `View.Lead` adds a column
+  in front of a view's own (e.g. the vCenter) as one value per run of
+  rows, so no row's cells are copied (0.22 s and 341 MiB instead of
+  1.05 s and 1.6 GiB). Whatever shows or exports rows uses `View.Header`
+  and `View.RowCells`; the page puts the lead in front when it loads the
+  view.
 - `edition.Rescanner`: Refresh calls `Rescan` after rescanning the loaded
   scan, before the report is rebuilt, while the server is busy.
-- `edition.Closer`: `Close` runs at shutdown (e.g. to log out).
+- `edition.Closer`: `Close` runs at shutdown (e.g. to log out), after the
+  server has logged out of its own session (at most 10 s), with the rest
+  of the app's 45 s shutdown budget.
 
 An extension can also add command-line commands (`edition.Commander`):
 `burrowscope <name> …` runs the command instead of the app, with
@@ -182,7 +233,11 @@ changes (password changed or account removed). `app.Run` runs the program
 under a service manager, which stops it by cancelling the context.
 
 `Host.Connect` signs in with the connect form's checks and returns an
-`edition.Session` (`Scan`, `Logout`); `Host.WriteConnectError` answers like
+`edition.Session` (`Scan`, `Logout`). Its session is kept alive (a
+`GetCurrentTime` every 5 minutes, govmomi's keep-alive, from login to
+logout); a `Scan` on a session vCenter ended anyway fails with
+`edition.ErrSessionExpired`, as the server's Refresh does (it then drops
+the session and keeps the scan open, not live). `Host.WriteConnectError` answers like
 the connect form (400 for bad input, certificate details for pinning);
 `Host.TryBusy` holds the busy flag a scan holds. A combined scan lists its
 vCenters in `Inventory.Sources`, and each top-level object names its own in

@@ -10,6 +10,7 @@
 package server
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -19,6 +20,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,7 +39,6 @@ import (
 
 const (
 	maxConnectBody = 16 << 10
-	maxImportBody  = inventory.MaxScanBytes
 	// maxImports bounds the scan files read at once: each may take
 	// hundreds of megabytes of memory while it is decoded.
 	maxImports     = 2
@@ -46,6 +47,13 @@ const (
 	// scan has been loaded (see startFileScan).
 	filesTimeout = 30 * time.Minute
 )
+
+// buildReport is report.Build; a variable so tests can count its calls.
+var buildReport = report.Build
+
+// maxImportBody bounds a scan file sent to the server. A variable so tests
+// can lower it.
+var maxImportBody int64 = inventory.MaxScanBytes
 
 // logoutTimeout bounds logging out of vCenter once the request or scan
 // that wanted it is over (see cleanupContext). A variable so tests can
@@ -100,6 +108,10 @@ type Server struct {
 	origins map[string]bool
 
 	busy atomic.Bool // a collection is running
+
+	// job is the scan running or last run from Connect or Refresh (guarded
+	// by mu); nil before the first.
+	job *scanJob
 
 	mu      sync.RWMutex
 	session *vsphere.Session // nil unless the scan is live
@@ -183,18 +195,22 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("POST /api/demo", s.handleDemo)
 	api.HandleFunc("POST /api/import", s.handleImport)
 	api.HandleFunc("POST /api/refresh", s.handleRefresh)
+	api.HandleFunc("GET /api/scan", s.handleScan)
+	api.HandleFunc("POST /api/scan/cancel", s.handleScanCancel)
 	api.HandleFunc("POST /api/disconnect", s.handleDisconnect)
 	api.HandleFunc("GET /api/logs", s.handleLogs)
 	api.HandleFunc("POST /api/ping", s.handlePing)
 	api.HandleFunc("POST /api/quit", s.handleQuit)
 	api.HandleFunc("POST /api/logout", s.handleLogout)
-	api.HandleFunc("GET /api/overview", s.handleOverview)
-	api.HandleFunc("GET /api/views", s.handleViews)
-	api.HandleFunc("GET /api/views/{id}", s.handleView)
-	api.HandleFunc("GET /api/views/{id}/rows/{n}", s.handleRowDetail)
-	api.HandleFunc("GET /api/export/csv/{id}", s.handleExportCSV)
+	// Scan data, compressed when the browser accepts it (see gzipped:
+	// never a response with a secret in it). XLSX is a zip already.
+	api.HandleFunc("GET /api/overview", gzipped(s.handleOverview))
+	api.HandleFunc("GET /api/views", gzipped(s.handleViews))
+	api.HandleFunc("GET /api/views/{id}", gzipped(s.handleView))
+	api.HandleFunc("GET /api/views/{id}/rows/{n}", gzipped(s.handleRowDetail))
+	api.HandleFunc("GET /api/export/csv/{id}", gzipped(s.handleExportCSV))
 	api.HandleFunc("GET /api/export/xlsx", s.handleExportXLSX)
-	api.HandleFunc("GET /api/export/json", s.handleExportJSON)
+	api.HandleFunc("GET /api/export/json", gzipped(s.handleExportJSON))
 	if ext := s.edition.Ext; ext != nil {
 		ext.Routes(api, host{s})
 	}
@@ -226,13 +242,19 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) LoadDemo() { s.load(demo.Inventory(s.now()), nil) }
 
 // Shutdown is Close for when the process exits: a scan that finishes
-// afterwards starts no background work on the closed session.
+// afterwards starts no background work on the closed session. Logging out
+// gets at most logoutTimeout of ctx, so an unreachable vCenter can't use
+// up the time the edition's extension has to close (e.g. to finish saving
+// a scan); the extension gets the rest of ctx.
 func (s *Server) Shutdown(ctx context.Context) {
 	s.mu.Lock()
 	s.closing = true
 	s.mu.Unlock()
 	s.endLife()
-	s.Close(ctx)
+	logout, cancel := context.WithTimeout(ctx, logoutTimeout)
+	s.waitScan(logout) // cancelled by endLife; it logs out a session it opened
+	s.Close(logout)
+	cancel()
 	if c, ok := s.edition.Ext.(edition.Closer); ok {
 		c.Close(ctx)
 	}
@@ -346,7 +368,14 @@ func (s *Server) build(inv *inventory.Inventory) (*report.Report, *inventory.Inv
 	}
 	// Ages are as of the scan, not of now: a saved scan opened months
 	// later must not show months-older snapshots or findings it didn't have.
-	rep := report.Build(view, view.AsOf(s.now()))
+	asOf := view.AsOf(s.now())
+	var rep *report.Report
+	if rc, ok := s.edition.Ext.(edition.ReportCombiner); ok && view != inv {
+		rep = rc.CombinedReport(view, asOf)
+	}
+	if rep == nil {
+		rep = buildReport(view, asOf)
+	}
 	if ext := s.edition.Ext; ext != nil {
 		ext.Augment(rep, view)
 	}
@@ -456,7 +485,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		s.writeConnectError(w, err)
 		return
 	}
-	s.collect(w, r, func(ctx context.Context) (*vsphere.Session, error) {
+	s.collect(w, r, strings.TrimSpace(req.Server), func(ctx context.Context) (*vsphere.Session, error) {
 		return vsphere.Connect(ctx, vsphere.Credentials{
 			Server: req.Server, Username: strings.TrimSpace(req.Username), Password: req.Password, Fingerprint: req.Fingerprint,
 		})
@@ -469,30 +498,130 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "only a live connection can be refreshed")
 		return
 	}
-	s.collect(w, r, func(context.Context) (*vsphere.Session, error) { return sess, nil }, true)
+	s.collect(w, r, sess.Server(), func(context.Context) (*vsphere.Session, error) { return sess, nil }, true)
 }
 
-// collect runs one scan. Only one may run at a time. refresh also rescans
-// what an edition.Rescanner holds, before the report is rebuilt.
-func (s *Server) collect(w http.ResponseWriter, r *http.Request, open func(context.Context) (*vsphere.Session, error), refresh bool) {
+// scanWait is how long a connect or refresh request waits for its scan
+// before it answers 202 {"scanning": true} and leaves the page to follow
+// the scan with GET /api/scan. Well under the 60 s a reverse proxy
+// commonly gives a request. A variable so tests can shorten it.
+var scanWait = 20 * time.Second
+
+// scanJob is a scan the server runs on its own, not in the request that
+// started it: a reverse proxy dropping that request (or the page going
+// away) must not stop it. It ends by itself (collectTimeout), when the
+// user cancels it (POST /api/scan/cancel) or at Shutdown.
+type scanJob struct {
+	id     string // names it to whoever follows or cancels it
+	server string
+	cancel context.CancelFunc
+	done   chan struct{} // closed once it has finished and the fields below are set
+	// ok: the scan was loaded, and the answer is the state (as of when it
+	// is asked). Otherwise the answer is the error the request would have
+	// had: status, header and body.
+	ok     bool
+	status int
+	header http.Header
+	body   []byte
+}
+
+func (j *scanJob) finished() bool {
+	select {
+	case <-j.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// scanning is the answer while a scan runs.
+type scanning struct {
+	Scanning bool   `json:"scanning"`
+	ID       string `json:"id"`
+	Server   string `json:"server"`
+}
+
+// scanIDs numbers scan jobs. A page follows the job it started by its
+// number, so it never takes a later scan's answer for its own.
+var scanIDs atomic.Uint64
+
+// collect starts one scan of server. Only one may run at a time. refresh
+// also rescans what an edition.Rescanner holds, before the report is
+// rebuilt. The request is answered as the scan ends, or after scanWait
+// with 202 (see scanWait).
+func (s *Server) collect(w http.ResponseWriter, r *http.Request, server string, open func(context.Context) (*vsphere.Session, error), refresh bool) {
 	if !s.busy.CompareAndSwap(false, true) {
 		writeError(w, http.StatusConflict, "a scan is already running")
 		return
 	}
-	defer s.busy.Store(false)
+	ctx, cancel := context.WithTimeout(context.Background(), collectTimeout)
+	job := &scanJob{id: strconv.FormatUint(scanIDs.Add(1), 10), server: server, cancel: cancel, done: make(chan struct{})}
+	s.mu.Lock()
+	s.job = job
+	s.mu.Unlock()
+	go s.runScan(ctx, job, open, refresh)
 
-	ctx, cancel := context.WithTimeout(r.Context(), collectTimeout)
-	defer cancel()
-	defer context.AfterFunc(s.life, cancel)()
+	wait := time.NewTimer(scanWait)
+	defer wait.Stop()
+	select {
+	case <-job.done:
+		s.writeScanResult(w, r, job)
+	case <-wait.C:
+		writeJSON(w, http.StatusAccepted, scanning{Scanning: true, ID: job.id, Server: job.server})
+	case <-r.Context().Done(): // the caller left; the scan goes on
+	}
+}
+
+// runScan runs job and records its answer.
+func (s *Server) runScan(ctx context.Context, job *scanJob, open func(context.Context) (*vsphere.Session, error), refresh bool) {
+	rec := &recorder{header: http.Header{}, status: http.StatusOK}
+	var opened *vsphere.Session // the session the scan opened, once it has
+	defer func() {
+		// The scan runs outside any request: a panic in it (a vCenter
+		// answer the collector didn't expect) must not end the process,
+		// nor leave the server busy for good.
+		if p := recover(); p != nil {
+			s.log.Error("scan failed", "panic", p, "stack", string(debug.Stack()))
+			if _, cur := s.current(); opened != nil && opened != cur {
+				cctx, cancel := cleanupContext(ctx)
+				_ = opened.Logout(cctx)
+				cancel()
+			}
+			job.ok = false
+			rec = &recorder{header: http.Header{}}
+			writeError(rec, http.StatusInternalServerError, "The scan failed unexpectedly; BurrowScope's log has the details.")
+		}
+		job.cancel()
+		job.status, job.header, job.body = rec.status, rec.header, rec.body.Bytes()
+		s.busy.Store(false)
+		close(job.done)
+	}()
+	defer context.AfterFunc(s.life, job.cancel)()
+	job.ok = s.scan(ctx, rec, func(ctx context.Context) (*vsphere.Session, error) {
+		sess, err := open(ctx)
+		opened = sess
+		return sess, err
+	}, refresh)
+}
+
+// scan opens a session and scans it, then loads the scan. It reports
+// whether it did; if not, it has written why to w.
+func (s *Server) scan(ctx context.Context, w http.ResponseWriter, open func(context.Context) (*vsphere.Session, error), refresh bool) bool {
 	sess, err := open(ctx)
 	if err != nil {
 		s.writeConnectError(w, err)
-		return
+		return false
 	}
 	s.log.Info("scanning", "server", sess.Server(), "user", sess.Username())
 	inv, files, err := sess.Collect(ctx, s.log)
 	if err != nil {
 		s.log.Warn("scan failed", "server", sess.Server(), "err", err)
+		if refresh && errors.Is(err, edition.ErrSessionExpired) && s.dropSession(sess) {
+			// The password isn't kept, so the session can't be renewed:
+			// let it go, keep the scan open (no longer live), and say so.
+			writeError(w, http.StatusBadGateway, "Your vCenter session has expired, so "+sess.Server()+" can't be scanned again. The scan stays open; connect again to refresh it.")
+			return false
+		}
 		_, cur := s.current()
 		if cur != sess {
 			cctx, cancel := cleanupContext(ctx)
@@ -500,7 +629,7 @@ func (s *Server) collect(w http.ResponseWriter, r *http.Request, open func(conte
 			cancel()
 		}
 		writeError(w, http.StatusBadGateway, friendlyError(err))
-		return
+		return false
 	}
 	if rs, ok := s.edition.Ext.(edition.Rescanner); ok && refresh {
 		rs.Rescan(ctx)
@@ -510,7 +639,109 @@ func (s *Server) collect(w http.ResponseWriter, r *http.Request, open func(conte
 		s.startFileScan(files, inv)
 	}
 	s.log.Info("scan complete", "server", sess.Server(), "vms", len(inv.VMs), "hosts", len(inv.Hosts), "took", inv.Source.Duration.Round(time.Second))
-	s.handleState(w, r)
+	return true
+}
+
+// writeScanResult answers with how job ended: the state if it loaded,
+// else its error.
+func (s *Server) writeScanResult(w http.ResponseWriter, r *http.Request, job *scanJob) {
+	if job.ok {
+		s.handleState(w, r)
+		return
+	}
+	for k, v := range job.header {
+		w.Header()[k] = v
+	}
+	w.WriteHeader(job.status)
+	_, _ = w.Write(job.body)
+}
+
+// handleScan follows the scan ?id= that a connect or refresh answered 202
+// for: 202 again while it runs, then what that request would have
+// answered had it waited (the state, or the error). The last scan's
+// answer stays until the next scan starts; then the old id is not found.
+func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
+	job := s.scanJob(r)
+	switch {
+	case job == nil:
+		writeError(w, http.StatusNotFound, "no such scan")
+	case job.finished():
+		s.writeScanResult(w, r, job)
+	default:
+		writeJSON(w, http.StatusAccepted, scanning{Scanning: true, ID: job.id, Server: job.server})
+	}
+}
+
+// handleScanCancel stops the running scan: ?id='s, or without an id
+// whichever runs (the page knows no id before the first 202). Following it
+// (GET /api/scan) then says it was cancelled.
+func (s *Server) handleScanCancel(w http.ResponseWriter, r *http.Request) {
+	job := s.scanJob(r)
+	if r.URL.Query().Get("id") == "" {
+		s.mu.RLock()
+		job = s.job
+		s.mu.RUnlock()
+	}
+	if job == nil || job.finished() {
+		writeError(w, http.StatusConflict, "no scan is running")
+		return
+	}
+	job.cancel()
+	writeJSON(w, http.StatusAccepted, scanning{Scanning: true, ID: job.id, Server: job.server})
+}
+
+// scanJob is the scan job named by the request's ?id=, if it is the
+// latest; nil otherwise.
+func (s *Server) scanJob(r *http.Request) *scanJob {
+	s.mu.RLock()
+	job := s.job
+	s.mu.RUnlock()
+	if job == nil || r.URL.Query().Get("id") != job.id {
+		return nil
+	}
+	return job
+}
+
+// waitScan waits until the running scan, if any, has finished, or ctx ends.
+func (s *Server) waitScan(ctx context.Context) {
+	s.mu.RLock()
+	job := s.job
+	s.mu.RUnlock()
+	if job != nil {
+		select {
+		case <-job.done:
+		case <-ctx.Done():
+		}
+	}
+}
+
+// recorder keeps a scan job's answer until someone asks for it.
+type recorder struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func (r *recorder) Header() http.Header         { return r.header }
+func (r *recorder) Write(b []byte) (int, error) { return r.body.Write(b) }
+func (r *recorder) WriteHeader(status int)      { r.status = status }
+
+// dropSession forgets sess, which vCenter no longer knows, if it is still
+// the loaded scan's, and reports whether it was: the scan stays open but
+// isn't live any more. Logging it out then fails, but stops its keep-alive.
+func (s *Server) dropSession(sess *vsphere.Session) bool {
+	s.mu.Lock()
+	if s.session != sess {
+		s.mu.Unlock()
+		return false
+	}
+	s.session = nil
+	s.stopFileScanLocked() // it lists with the same session
+	s.mu.Unlock()
+	ctx, cancel := cleanupContext(s.life)
+	defer cancel()
+	_ = sess.Logout(ctx)
+	return true
 }
 
 // certInfo is an untrusted certificate, shown so the user can check its
@@ -815,7 +1046,13 @@ func (s *Server) handleExportCSV(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	attachment(w, "text/csv; charset=utf-8", fileName(inv, v.ID, "csv"))
+	what := v.ID
+	if v.Partial != "" {
+		// CSV has no place for a note that tools reading it would skip,
+		// so the name says the rows are incomplete (see View.Partial).
+		what += "-partial"
+	}
+	attachment(w, "text/csv; charset=utf-8", fileName(inv, what, "csv"))
 	if err := export.CSV(w, v); err != nil {
 		s.log.Warn("csv export", "err", err)
 	}
@@ -844,7 +1081,9 @@ func (s *Server) handleExportJSON(w http.ResponseWriter, _ *http.Request) {
 }
 
 // fileName builds a download name from safe characters only, so it can be
-// placed in Content-Disposition without quoting issues.
+// placed in Content-Disposition without quoting issues. The time is when
+// the scan was collected, in this computer's local time, as in the names
+// of Pro's PDF and exports of the same scan.
 func fileName(inv *inventory.Inventory, what, ext string) string {
 	server := strings.Map(func(r rune) rune {
 		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '.' {
@@ -855,7 +1094,11 @@ func fileName(inv *inventory.Inventory, what, ext string) string {
 	if len(server) > 64 {
 		server = server[:64]
 	}
-	return fmt.Sprintf("burrowscope-%s-%s-%s.%s", server, what, inv.Source.CollectedAt.Format("20060102-1504"), ext)
+	at := inv.Source.CollectedAt
+	if !at.IsZero() { // unknown stays 00010101-0000 rather than a time zone's offset from it
+		at = at.Local()
+	}
+	return fmt.Sprintf("burrowscope-%s-%s-%s.%s", server, what, at.Format("20060102-1504"), ext)
 }
 
 func attachment(w http.ResponseWriter, contentType, name string) {

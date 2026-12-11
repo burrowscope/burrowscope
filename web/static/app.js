@@ -11,16 +11,22 @@ import { registered } from './plugins.js';
 const root = document.getElementById('app');
 
 const GROUPS = ['Compute', 'Storage', 'Network', 'Health & hygiene', 'Compliance'];
-const MAX_SCAN_FILE = 256 * 1024 * 1024;
+const MAX_SCAN_FILE = 2 * 1024 * 1024 * 1024; // inventory.MaxScanBytes
 // Lookup tables keyed by server-sent strings have no prototype, so a tone
 // like "constructor" finds nothing rather than an inherited function.
 const TONES = { __proto__: null, ok: 't-ok', warn: 't-warn', crit: 't-crit', muted: 't-muted' };
 const SEVERITY_DOT = { __proto__: null, crit: 'd-crit', warn: 'd-warn', muted: 'd-info' };
 const ROW_PAGE = 500;
+const FILTER_DELAY_MS = 150; // typing pause before the table is filtered
 const RECENT_KEY = 'burrowscope.recent';
 const FINGERPRINT_RE = /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/;
 const THEME_KEY = 'burrowscope.theme';
 const THEMES = ['system', 'light', 'dark'];
+// Views kept for quick switching, least recently shown dropped first:
+// at most this many, and this many cells together (~90 bytes of heap a
+// cell, search text included). The view on screen is always kept.
+const CACHE_VIEWS = 12;
+const CACHE_CELLS = 1_500_000;
 const PENDING_POLL_MS = 3000;
 const PENDING_TRIES = 4; // failed polls in a row before the watch gives up
 const HEARTBEAT_MS = 30000; // without a terminal, BurrowScope quits when these stop
@@ -60,7 +66,7 @@ const state = {
   info: null,          // /api/state
   overview: null,
   views: [],           // summaries
-  cache: new Map(),    // view id -> full view
+  cache: new Map(),    // view id -> full view, least recently shown first (see cacheView)
   route: { name: 'overview' },
   openGroups: new Set(),
   navQuery: '',
@@ -73,6 +79,7 @@ const state = {
 
 let shell = null; // persistent app elements while a scan is loaded
 let pendingTimer = null; // polls /api/state while views are collected in the background
+let filterTimer = null; // re-filters the table once typing in the filter pauses
 let polling = false;
 let signedIn = false;
 let mode = 'link'; // "login" when this is a network service (see api.authInfo)
@@ -212,7 +219,40 @@ async function openReport({ keepRoute = false } = {}) {
 let cacheGen = 0;
 function clearCache() {
   state.cache.clear();
+  sortedRows = null;
   cacheGen++;
+}
+
+// withLead puts a view's lead column (the same value for runs of rows,
+// e.g. each row's vCenter) in front of its columns, as if every row had
+// the cell itself: the server sends it once per run.
+function withLead(view) {
+  const { column, values, starts } = view.lead;
+  const vals = Array.isArray(values) ? values : [];
+  const at = Array.isArray(starts) ? starts : [];
+  view.columns = [String(column ?? ''), ...view.columns];
+  let k = -1;
+  view.rows.forEach((r, i) => {
+    while (k + 1 < at.length && at[k + 1] <= i) k++;
+    const v = k >= 0 ? vals[k] : null;
+    r.cells = [v && typeof v === 'object' ? v : { t: '' }, ...r.cells];
+  });
+  delete view.lead;
+}
+
+// cacheView keeps view as the most recently shown, then drops the least
+// recently shown views until the cache is within its bounds.
+function cacheView(id, view) {
+  state.cache.delete(id);
+  state.cache.set(id, view);
+  const cells = (v) => v.rows.length * Math.max(1, v.columns.length);
+  let total = 0;
+  for (const v of state.cache.values()) total += cells(v);
+  for (const [k, v] of state.cache) {
+    if (k === id || (state.cache.size <= CACHE_VIEWS && total <= CACHE_CELLS)) break;
+    state.cache.delete(k);
+    total -= cells(v);
+  }
 }
 
 const isPending = (id) => !!state.info?.pending?.includes(id);
@@ -253,9 +293,12 @@ function watchPending() {
       if (route.name === 'overview' || was.includes(route.id)) onRoute();
       else renderNav();
       const failed = was.some((id) => !views.find((v) => v.id === id)?.collected);
+      const partial = was.some((id) => views.find((v) => v.id === id)?.partial);
       toast(failed
         ? 'Datastore files could not be listed. Open Datastore files to see why.'
-        : 'Datastore files are ready. See Datastore files and Orphaned files.');
+        : partial
+          ? 'Datastore files are ready, but some datastores could not be listed. Open Datastore files to see which.'
+          : 'Datastore files are ready. See Datastore files and Orphaned files.');
     } catch (err) {
       if (err.status === 409 && shell) { // the scan is gone
         stopWatching();
@@ -321,9 +364,15 @@ function toast(message) {
 
 // busy shows a message over the page while fn runs. The page (or the
 // dialog's content) is inert meanwhile, so the keyboard can't act behind it.
-async function busy(message, fn) {
+// With onCancel, the message has a Cancel button that calls it once.
+async function busy(message, fn, onCancel) {
+  const stop = onCancel && h('button', { type: 'button', class: 'btn', onclick: () => {
+    stop.disabled = true;
+    stop.textContent = 'Cancelling…';
+    onCancel();
+  } }, 'Cancel');
   const overlay = h('div', { class: 'overlay', role: 'status' },
-    h('div', { class: 'overlay-card' }, h('span', { class: 'spinner', 'aria-hidden': 'true' }), h('span', {}, message)));
+    h('div', { class: 'overlay-card' }, h('span', { class: 'spinner', 'aria-hidden': 'true' }), h('span', {}, message), stop || null));
   const host = layer();
   const blocked = (host === document.body ? [root] : [...host.children]).filter((el) => !el.inert);
   for (const el of blocked) el.inert = true;
@@ -651,7 +700,7 @@ function renderConnect() {
     if (submit.disabled) return; // one connect at a time
     submit.disabled = true;
     try {
-      await busy('Connecting to ' + creds.server + ' and scanning. Large environments can take a few minutes…', () => api.connect(creds));
+      await busy('Connecting to ' + creds.server + ' and scanning. Large environments can take a few minutes…', () => api.connect(creds), cancelScan);
       password.value = '';
       remember(creds.server, creds.username, creds.fingerprint);
       state.info = await api.state();
@@ -692,10 +741,9 @@ function renderConnect() {
     const file = fileInput.files?.[0];
     fileInput.value = '';
     if (!file) return;
-    if (file.size > MAX_SCAN_FILE) return toast('That file is larger than 256 MB.');
+    if (file.size > MAX_SCAN_FILE) return toast('That file is larger than 2 GB.');
     try {
-      const text = await file.text();
-      await busy('Opening ' + file.name + '…', () => api.importScan(text));
+      await busy('Opening ' + file.name + '…', () => api.importScan(file));
       state.info = await api.state();
       await openReport();
     } catch (err) {
@@ -758,10 +806,15 @@ function renderApp() {
       state.query = e.target.value;
       state.limit = ROW_PAGE;
       if (state.route.name === 'logs') return renderLogList();
-      renderTable();
-      // Only the count is announced, not the re-rendered table.
-      const n = state.current && state.query.trim() ? visibleRows(state.current).length : null;
-      shell.status.textContent = n == null ? '' : n + (n === 1 ? ' row matches' : ' rows match');
+      // Filter once typing pauses: a view can have hundreds of thousands
+      // of rows, too many to filter on every keystroke.
+      clearTimeout(filterTimer);
+      filterTimer = setTimeout(() => {
+        if (!shell) return;
+        const n = renderTable();
+        // Only the count is announced, not the re-rendered table.
+        shell.status.textContent = n == null || !state.query.trim() ? '' : n + (n === 1 ? ' row matches' : ' rows match');
+      }, FILTER_DELAY_MS);
     },
   });
   const navSearch = h('input', {
@@ -894,12 +947,24 @@ async function run(fn) {
   }
 }
 
+// cancelScan stops the running scan; following it then says so.
+function cancelScan() {
+  api.cancelScan().catch(() => { /* it had just finished */ });
+}
+
 async function onRefresh() {
   try {
-    await busy('Rescanning ' + state.info.source.server + '…', () => api.refresh());
+    await busy('Rescanning ' + state.info.source.server + '…', () => api.refresh(), cancelScan);
     state.info = await api.state();
     await openReport();
   } catch (err) {
+    // A failed refresh can end the connection (vCenter's session expired):
+    // then the scan is no longer live, and the top bar has to say so.
+    const info = err instanceof AuthError ? null : await api.state().catch(() => null);
+    if (info && shell && info.live !== state.info?.live) {
+      state.info = info;
+      renderApp();
+    }
     handleError(err);
   }
 }
@@ -1139,6 +1204,8 @@ async function onRoute() {
   state.selected = null;
   state.limit = ROW_PAGE;
   state.current = null;
+  sortedRows = null; // don't keep the last view's rows alive
+  clearTimeout(filterTimer);
   shell.filter.value = '';
 
   const route = state.route;
@@ -1185,9 +1252,12 @@ async function onRoute() {
       mount(shell.main, h('h1', {}, summary.label), h('p', { class: 'empty', role: 'alert' }, 'Could not load this view: ' + (err.message || String(err))));
       return;
     }
+    if (view.lead) withLead(view);
     // Precompute lowercase search text per row once per view.
     view.search = view.rows.map((r) => r.cells.map((c) => c.t).join('\u0001').toLowerCase());
-    if (gen === cacheGen) state.cache.set(route.id, view); // not from a report replaced meanwhile
+    if (gen === cacheGen) cacheView(route.id, view); // not from a report replaced meanwhile
+  } else {
+    cacheView(route.id, view); // now the most recently shown
   }
   if (state.route !== route || !shell) return; // navigated away or closed while loading
   state.current = view;
@@ -1405,10 +1475,14 @@ function renderView() {
     h('div', { class: 'actions' },
       h('button', { type: 'button', class: 'btn', onclick: () => run(() => download('/api/export/csv/' + encodeURIComponent(v.id))) }, icon('download'), 'Export CSV')));
 
-  const notice = v.collected ? null : h('div', { class: 'notice', role: 'note' }, icon('info'),
-    h('span', {}, isPending(v.id)
-      ? 'Still listing files on your datastores. This view fills in by itself when that is done, and you will get a notice.'
-      : 'Not collected in this scan. ' + (v.note || 'This scan did not include this information.')));
+  // A collected view can still be incomplete (datastores whose files
+  // could not be listed): say so, or its rows read as the whole story.
+  const notice = v.collected
+    ? (v.partial ? h('div', { class: 'notice', role: 'note' }, icon('info'), h('span', {}, v.partial)) : null)
+    : h('div', { class: 'notice', role: 'note' }, icon('info'),
+      h('span', {}, isPending(v.id)
+        ? 'Still listing files on your datastores. This view fills in by itself when that is done, and you will get a notice.'
+        : 'Not collected in this scan. ' + (v.note || 'This scan did not include this information.')));
 
   const tableArea = h('section', { class: 'panel table-panel' });
   const detailArea = h('aside', { class: 'detail', 'aria-label': 'Row details', hidden: true });
@@ -1419,32 +1493,46 @@ function renderView() {
   renderTable();
 }
 
+// sortedRows is the last sort's row order ({ v, col, dir, idx }), so
+// filtering a sorted view doesn't sort all its rows again on every change.
+let sortedRows = null;
+
+// visibleRows returns the row numbers of v the filter matches, in the
+// sorted order. Callers must not change the array.
 function visibleRows(v) {
   const q = state.query.trim().toLowerCase();
-  let idx = v.rows.map((_, i) => i);
-  if (q) idx = idx.filter((i) => v.search[i].includes(q));
+  let idx;
   if (state.sort) {
     const { col, dir } = state.sort;
-    const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
-    idx.sort((a, b) => {
-      const ca = v.rows[a].cells[col];
-      const cb = v.rows[b].cells[col];
-      // Numbers by value, text by collation; text after numbers in both
-      // directions, so the order is total.
-      if ((ca.n != null) !== (cb.n != null)) return ca.n != null ? -1 : 1;
-      return dir * (ca.n != null ? ca.n - cb.n : collator.compare(ca.t, cb.t));
-    });
+    if (sortedRows?.v !== v || sortedRows.col !== col || sortedRows.dir !== dir) {
+      const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+      const all = v.rows.map((_, i) => i);
+      all.sort((a, b) => {
+        const ca = v.rows[a].cells[col];
+        const cb = v.rows[b].cells[col];
+        // Numbers by value, text by collation; text after numbers in both
+        // directions, so the order is total.
+        if ((ca.n != null) !== (cb.n != null)) return ca.n != null ? -1 : 1;
+        return dir * (ca.n != null ? ca.n - cb.n : collator.compare(ca.t, cb.t));
+      });
+      sortedRows = { v, col, dir, idx: all };
+    }
+    idx = sortedRows.idx;
+  } else {
+    idx = v.rows.map((_, i) => i);
   }
-  return idx;
+  return q ? idx.filter((i) => v.search[i].includes(q)) : idx;
 }
 
 function cell(c) {
   return pill(c.t, c.tone);
 }
 
+// renderTable draws the current view's table and returns how many rows
+// the filter matches.
 function renderTable() {
   const v = state.current;
-  if (!v || !shell.tableArea) return;
+  if (!v || !shell.tableArea) return null;
   const idx = visibleRows(v);
   const shown = idx.slice(0, state.limit);
 
@@ -1496,6 +1584,7 @@ function renderTable() {
       more,
       h('span', { class: 'muted' }, 'Click a row (or press Enter) for full details')));
   renderDetail();
+  return idx.length;
 }
 
 // tabStop makes tr the one row in the tab order.

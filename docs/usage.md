@@ -79,8 +79,18 @@ Enter the **server** (`vcsa01.example.com` or `vcsa01.example.com:443` — no
     prompt to pin it.
 - The password is not stored anywhere. The server and username are
   remembered in this browser under **Recent**.
+- A scan of a large vCenter can take minutes. **Cancel** under the
+  progress message stops it. The scan runs in BurrowScope, not in the
+  browser's request, so closing the page or a proxy timing out doesn't
+  stop it; the page keeps checking on it until it's done.
+- While you are connected, BurrowScope keeps the vCenter session alive
+  (a light request every 5 minutes), so vCenter's idle timeout doesn't end
+  it between scans. If vCenter ends it anyway (an administrator, a
+  restart), **Refresh** says the session has expired: the scan stays open,
+  no longer live, and you connect again to scan anew.
 
-Alternatively **Open a saved scan (.json)** or **Explore with demo data**.
+Alternatively **Open a saved scan (.json)** (up to 2 GB) or **Explore with
+demo data**.
 
 ## The screen
 
@@ -240,6 +250,17 @@ files…**, and a notice appears when **Datastore files** and **Orphaned
 files** are ready. The terminal log shows one line per datastore. A saved
 scan or export taken before then has these two views as "not collected".
 
+Each datastore gets 5 minutes, and the whole listing 30 minutes. A
+datastore that can't be listed (permission denied, an error, over its 5
+minutes, or not reached before the 30 minutes ran out) doesn't throw away
+the others: the views keep what was listed and say they are
+**incomplete**, naming the datastores left out and why. So do *Health
+checks* (its orphan findings), the Overview (*Datastore files
+incomplete*), the Excel sheets of those views (a last row), and the CSV's
+file name (`…-files-partial-…`). A saved scan lists every datastore left
+out, with why, under `filesUnlisted`. Only when no datastore could be
+listed are the views "not collected".
+
 A virtual disk, snapshot delta or `.vmx` counts as orphaned when no VM or
 template in this vCenter uses it. BurrowScope compares every file on the
 datastore against each VM's full file layout. For an inaccessible or
@@ -263,6 +284,11 @@ vSphere housekeeping folders (`.vSphere-HA`, `.sdd.sf`, …) are left out.
   with `'` so spreadsheet apps do not run them as formulas. Plain numbers,
   negative ones included, stay numbers. The file is UTF-8 with a byte
   order mark, so Excel shows names and symbols such as "—" correctly.
+  Fields are separated by commas. Excel opens a CSV with the list
+  separator of Windows' region settings, which is `;` in many European
+  locales (German, French, …): there the whole row lands in one column.
+  Use **Export to Excel** instead (an `.xlsx` has no separator), or in
+  Excel use *Data → From Text/CSV* and pick *Comma* as the delimiter.
 - **Export all to Excel** — one sheet per view, header row frozen, filters on.
   Numbers are real numbers you can sum, filter and chart:
   - sizes in **GiB** (header says so, e.g. *Capacity (GiB)*)
@@ -273,6 +299,9 @@ vSphere housekeeping folders (`.vSphere-HA`, `.sdd.sf`, …) are left out.
   Excel limits a sheet to 1,048,576 rows and a cell to 32,767 characters.
   Longer text is cut off with "…", and a bigger view ends with a row saying
   how many rows were left out: export that view as CSV to get them all.
+  An incomplete view (see *Orphaned files*) ends with a row saying so.
+- **File names** — `burrowscope-<server>-<view>-<date>-<time>`, with the
+  time the scan was collected in this computer's local time.
 - **Save scan** — the complete scan as JSON. Open it later with **Open a
   saved scan**, on any machine, without vCenter access. License keys are
   masked before they are ever stored; still treat scan files as sensitive

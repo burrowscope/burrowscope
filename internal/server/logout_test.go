@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -138,17 +139,79 @@ func TestFailedScanLogoutFromStalledVCenter(t *testing.T) {
 	shortLogout(t)
 	sess, p := startStallingSim(t)
 	s := newTestServer(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel() // the user left: the scan fails at once
-	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "http://"+testHost+"/api/connect", nil)
+	r := httptest.NewRequest(http.MethodPost, "http://"+testHost+"/api/connect", nil)
 	w := httptest.NewRecorder()
 	within(t, "failed scan", func() {
-		s.collect(w, r, func(context.Context) (*vsphere.Session, error) {
+		s.collect(w, r, "vc", func(context.Context) (*vsphere.Session, error) {
 			p.stall.Store(true)
+			s.job.cancel() // the user cancelled: the scan fails at once
 			return sess, nil
 		}, false)
 	})
 	if w.Code != http.StatusBadGateway || s.busy.Load() {
 		t.Errorf("failed scan: %d %s, busy %v", w.Code, w.Body.String(), s.busy.Load())
+	}
+}
+
+// A refresh whose session vCenter no longer knows (it timed out) lets the
+// session go, so the scan shows as not live, and says to connect again
+// instead of showing the raw fault.
+func TestRefreshWithExpiredSession(t *testing.T) {
+	model := simulator.VPX()
+	t.Cleanup(model.Remove)
+	if err := model.Create(); err != nil {
+		t.Fatal(err)
+	}
+	model.Service.TLS = new(tls.Config)
+	vc := model.Service.NewServer()
+	t.Cleanup(vc.Close)
+	sess, err := vsphere.Connect(t.Context(), vsphere.Credentials{Server: vc.URL.Host, Username: "user", Password: "pass", Fingerprint: vsphere.Fingerprint(vc.Certificate())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newTestServer(t)
+	s.load(&inventory.Inventory{SchemaVersion: inventory.SchemaVersion, Source: inventory.Source{Kind: inventory.SourceLive, Server: vc.URL.Host}}, sess)
+	model.Service.AddFaultRule(&simulator.FaultInjectionRule{
+		MethodName: "CreateContainerView", ObjectType: "*", ObjectName: "*", Probability: 1, Enabled: true,
+		FaultType: simulator.FaultTypeNotAuthenticated,
+	})
+
+	w := do(t, s, req{method: http.MethodPost, path: "/api/refresh"})
+	if w.Code != http.StatusBadGateway || !strings.Contains(w.Body.String(), "session has expired") || strings.Contains(w.Body.String(), "NotAuthenticated") {
+		t.Errorf("refresh: %d %s", w.Code, w.Body.String())
+	}
+	st := do(t, s, req{path: "/api/state"}).Body.String()
+	if !strings.Contains(st, `"live":false`) || !strings.Contains(st, `"loaded":true`) {
+		t.Errorf("state after the session expired: %s", st)
+	}
+	if w := do(t, s, req{method: http.MethodPost, path: "/api/refresh"}); w.Code != http.StatusConflict {
+		t.Errorf("second refresh: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// closerExt is an extension with a Close that records whether it still had
+// time left when it was called.
+type closerExt struct {
+	*fakeExt
+	timeLeft chan bool
+}
+
+func (e closerExt) Close(ctx context.Context) { e.timeLeft <- ctx.Err() == nil }
+
+// At shutdown, a vCenter that stopped answering gets logoutTimeout to log
+// out, not the whole shutdown budget: the edition's extension still has
+// time to close (Pro finishes saving scans there).
+func TestShutdownLeavesTheExtensionTimeToClose(t *testing.T) {
+	shortLogout(t)
+	sess, p := startStallingSim(t)
+	ext := closerExt{&fakeExt{}, make(chan bool, 1)}
+	s := newExtServer(t, ext)
+	s.load(&inventory.Inventory{Source: inventory.Source{Server: "vc"}}, sess)
+	p.stall.Store(true)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	within(t, "shutdown", func() { s.Shutdown(ctx) })
+	if !<-ext.timeLeft {
+		t.Error("the extension's Close got no time: logging out used it all")
 	}
 }

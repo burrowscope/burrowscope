@@ -25,6 +25,7 @@ func TestCheck(t *testing.T) {
 		"hosts":    {SchemaVersion: SchemaVersion, Hosts: make([]Host, MaxHosts+1)},
 		"clusters": {SchemaVersion: SchemaVersion, Clusters: make([]Cluster, MaxClusters+1)},
 		"other":    {SchemaVersion: SchemaVersion, Files: make([]DatastoreFile, MaxOther/2+1), Datastores: make([]Datastore, MaxOther/2)},
+		"unlisted": {SchemaVersion: SchemaVersion, FilesUnlisted: make([]UnlistedDatastore, MaxOther/2+1), Files: make([]DatastoreFile, MaxOther/2)},
 	} {
 		if err := inv.Check(); !errors.Is(err, ErrTooLarge) {
 			t.Errorf("too many %s: %v", name, err)
@@ -83,6 +84,7 @@ func TestCheckOriginsOfEveryKind(t *testing.T) {
 		"port group": func(inv *Inventory, o string) { inv.DVPortGroups = []DVPortGroup{{Origin: o}} },
 		"license":    func(inv *Inventory, o string) { inv.Licenses = []License{{Origin: o}} },
 		"file":       func(inv *Inventory, o string) { inv.Files = []DatastoreFile{{Origin: o}} },
+		"unlisted":   func(inv *Inventory, o string) { inv.FilesUnlisted = []UnlistedDatastore{{Origin: o}} },
 	}
 	for name, set := range kinds {
 		for origin, valid := range map[string]bool{"a": true, "vc-b": true, "": true, "c": false} {

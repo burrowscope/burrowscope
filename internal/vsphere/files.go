@@ -22,10 +22,10 @@ import (
 	"github.com/burrowscope/burrowscope/inventory"
 )
 
-const (
-	browseWorkers = 4
-	browseTimeout = 5 * time.Minute // per datastore
-)
+const browseWorkers = 4
+
+// browseTimeout bounds listing one datastore. A var so tests can shorten it.
+var browseTimeout = 5 * time.Minute
 
 // dsBrowse is a datastore to list files on.
 type dsBrowse struct {
@@ -62,10 +62,12 @@ type FileScan struct {
 func (f *FileScan) Views() []string { return slices.Clone(fileViews) }
 
 // Run lists the files and returns a copy of inv that has them, or that says
-// why they could not be listed. inv itself is not changed. It returns nil
-// when ctx is cancelled: the scan was replaced and nobody wants the result.
+// why they could not be listed. When only some datastores could be listed
+// (denied, failed, or out of time), it keeps what was listed and names the
+// others in FilesUnlisted. inv itself is not changed. It returns nil when
+// ctx is cancelled: the scan was replaced and nobody wants the result.
 func (f *FileScan) Run(ctx context.Context, inv *inventory.Inventory) *inventory.Inventory {
-	files, err := f.col.collectFiles(ctx)
+	files, unlisted, err := f.col.collectFiles(ctx)
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return nil
 	}
@@ -75,49 +77,61 @@ func (f *FileScan) Run(ctx context.Context, inv *inventory.Inventory) *inventory
 	for _, v := range fileViews {
 		delete(next.NotCollectedReasons, v)
 	}
+	next.Files, next.FilesUnlisted = nil, nil
 	switch {
-	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+	case errors.Is(err, context.DeadlineExceeded):
 		f.col.log.Warn("listing datastore files stopped: took too long")
 		markNotCollected(&next, fileViews, "Listing datastore files took too long and was stopped.")
 	case err != nil:
 		f.col.log.Warn("skipping section", "section", "datastore files", "err", err)
 		markNotCollected(&next, fileViews, skipReason(err, browsePrivilege))
 	default:
-		next.Files = files
+		next.Files, next.FilesUnlisted = files, unlisted
 	}
 	return &next
 }
 
+// Why a datastore was not listed, as FilesUnlisted says it.
+const (
+	unlistedDenied  = "Permission denied: the scan account lacks \"" + browsePrivilege + "\"."
+	unlistedSlow    = "Took longer than 5 minutes to list and was stopped."
+	unlistedNoTime  = "Not listed before the time allowed for listing all datastores ran out."
+	unlistedFailure = "Listing failed: "
+)
+
 // collectFiles lists every file on every accessible datastore and flags
-// disks and VM configs that no VM or template references.
-func (col *collector) collectFiles(ctx context.Context) ([]inventory.DatastoreFile, error) {
+// disks and VM configs that no VM or template references. Datastores that
+// could not be listed are returned in unlisted, with why, as long as at
+// least one was listed; when none was, err says why (ctx's error when it
+// ran out of time). err is ctx's error when ctx was cancelled.
+func (col *collector) collectFiles(ctx context.Context) ([]inventory.DatastoreFile, []inventory.UnlistedDatastore, error) {
 	type result struct {
 		files []inventory.DatastoreFile
 		err   error
-		ds    dsBrowse
+		i     int // index in col.browse
 		took  time.Duration
 	}
 	start := time.Now()
 	col.log.Info("listing datastore files", "datastores", len(col.browse), "parallel", browseWorkers)
-	jobs := make(chan dsBrowse)
+	jobs := make(chan int)
 	results := make(chan result)
 	var wg sync.WaitGroup
 	for range min(browseWorkers, max(len(col.browse), 1)) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for ds := range jobs {
+			for i := range jobs {
 				t := time.Now()
-				files, err := col.listDatastore(ctx, ds)
-				results <- result{files, err, ds, time.Since(t)}
+				files, err := col.listDatastore(ctx, col.browse[i])
+				results <- result{files, err, i, time.Since(t)}
 			}
 		}()
 	}
 	go func() {
 		defer close(jobs)
-		for _, ds := range col.browse {
+		for i := range col.browse {
 			select {
-			case jobs <- ds:
+			case jobs <- i:
 			case <-ctx.Done():
 				return
 			}
@@ -125,51 +139,71 @@ func (col *collector) collectFiles(ctx context.Context) ([]inventory.DatastoreFi
 	}()
 	go func() { wg.Wait(); close(results) }()
 
+	// why holds the reason each datastore was not listed, by index; a
+	// listed one has "" and one never reached is missing.
+	why := make(map[int]string, len(col.browse))
 	var all []inventory.DatastoreFile
+	var unlisted []inventory.UnlistedDatastore
 	var ok, done, orphans int
 	var denied, firstErr error
 	for r := range results {
 		done++
+		ds := col.browse[r.i]
 		progress := strconv.Itoa(done) + "/" + strconv.Itoa(len(col.browse))
 		if r.err != nil && ctx.Err() != nil {
 			// Stopped (quit, disconnect, a newer scan) or out of time. The
 			// session may already be logged out, so the error says nothing
 			// about this datastore.
+			why[r.i] = unlistedNoTime
 			continue
 		}
 		switch {
 		case r.err == nil:
 			ok++
+			why[r.i] = ""
 			all = append(all, r.files...)
 			for _, f := range r.files {
 				if f.Orphan != "" {
 					orphans++
 				}
 			}
-			col.log.Info("listed datastore", "datastore", r.ds.name, "files", len(r.files), "took", r.took.Round(time.Millisecond), "done", progress)
+			col.log.Info("listed datastore", "datastore", ds.name, "files", len(r.files), "took", r.took.Round(time.Millisecond), "done", progress)
 		case fault.Is(r.err, &types.NoPermission{}):
 			denied = r.err
-			col.log.Info("datastore not listed: permission denied", "datastore", r.ds.name, "done", progress)
+			why[r.i] = unlistedDenied
+			col.log.Info("datastore not listed: permission denied", "datastore", ds.name, "done", progress)
+		case errors.Is(r.err, context.DeadlineExceeded):
+			why[r.i] = unlistedSlow
+			col.log.Warn("could not list datastore: took too long", "datastore", ds.name, "took", r.took.Round(time.Millisecond), "done", progress)
+			firstErr = cmpOr(firstErr, r.err)
 		default:
-			col.log.Warn("could not list datastore", "datastore", r.ds.name, "err", r.err, "took", r.took.Round(time.Millisecond), "done", progress)
-			if firstErr == nil {
-				firstErr = r.err
-			}
+			why[r.i] = unlistedFailure + clipError(r.err.Error())
+			col.log.Warn("could not list datastore", "datastore", ds.name, "err", r.err, "took", r.took.Round(time.Millisecond), "done", progress)
+			firstErr = cmpOr(firstErr, r.err)
 		}
 	}
-	if err := ctx.Err(); err != nil {
-		if errors.Is(err, context.Canceled) {
+	if stopped := ctx.Err(); stopped != nil && (errors.Is(stopped, context.Canceled) || ok == 0) {
+		if errors.Is(stopped, context.Canceled) {
 			col.log.Info("listing datastore files stopped", "listed", ok, "total", len(col.browse))
 		}
-		return nil, err
+		return nil, nil, stopped
 	}
 	if ok == 0 && len(col.browse) > 0 {
 		// Nothing listed: report the views as not collected, preferring
 		// the permission error because it tells the user what to fix.
-		return nil, cmpOr(denied, firstErr, errors.New("no datastore could be listed"))
+		return nil, nil, cmpOr(denied, firstErr, errors.New("no datastore could be listed"))
 	}
-	if denied != nil {
-		col.log.Warn("some datastores could not be listed: permission denied", "listed", ok, "total", len(col.browse))
+	for i, ds := range col.browse {
+		reason, seen := why[i]
+		if !seen {
+			reason = unlistedNoTime
+		}
+		if reason != "" {
+			unlisted = append(unlisted, inventory.UnlistedDatastore{Datastore: ds.name, Reason: reason})
+		}
+	}
+	if len(unlisted) > 0 {
+		col.log.Warn("datastore files are incomplete: some datastores could not be listed", "listed", ok, "unlisted", len(unlisted), "total", len(col.browse))
 	}
 	slices.SortFunc(all, func(a, b inventory.DatastoreFile) int {
 		if c := strings.Compare(a.Datastore, b.Datastore); c != 0 {
@@ -178,7 +212,17 @@ func (col *collector) collectFiles(ctx context.Context) ([]inventory.DatastoreFi
 		return strings.Compare(a.Path, b.Path)
 	})
 	col.log.Info("datastore files ready", "files", len(all), "orphans", orphans, "datastores", ok, "took", time.Since(start).Round(time.Second))
-	return all, nil
+	return all, unlisted, nil
+}
+
+// clipError keeps an error's text short enough to store with each
+// datastore in a saved scan.
+func clipError(s string) string {
+	const maxRunes = 300
+	if r := []rune(s); len(r) > maxRunes {
+		return string(r[:maxRunes-1]) + "…"
+	}
+	return s
 }
 
 func cmpOr(errs ...error) error {

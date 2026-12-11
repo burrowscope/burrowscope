@@ -11,14 +11,17 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/vmware/govmomi/property"
 	"github.com/vmware/govmomi/simulator"
+	"github.com/vmware/govmomi/simulator/sim25"
 	"github.com/vmware/govmomi/vim25"
 	"github.com/vmware/govmomi/vim25/mo"
 	"github.com/vmware/govmomi/vim25/soap"
@@ -219,6 +222,14 @@ func TestCollectSectionFailures(t *testing.T) {
 		}
 	}
 
+	// The session ending during an optional section is the session, not
+	// the section: the scan fails as expired.
+	model.Service.ClearFaultRules()
+	failNth(model, "*", "PropertyCollector", 4, &types.NotAuthenticated{}, nil)
+	if _, _, err := s.Collect(ctx, discardLog); !errors.Is(err, edition.ErrSessionExpired) {
+		t.Errorf("session ended during an optional section: %v", err)
+	}
+
 	// Stopped while an optional section is failing: the scan is abandoned,
 	// not reported with a skipped section.
 	model.Service.ClearFaultRules()
@@ -282,6 +293,10 @@ func TestFileScanFailures(t *testing.T) {
 	if slices.Contains(got.NotCollected, "files") || slices.Contains(got.NotCollected, "orphans") || len(got.Files) == 0 {
 		t.Errorf("partly denied: %v, %d files", got.NotCollectedReasons, len(got.Files))
 	}
+	// ... and the denied one is named, so the views can say they are partial.
+	if len(got.FilesUnlisted) != 1 || got.FilesUnlisted[0].Datastore != denied.name || !strings.Contains(got.FilesUnlisted[0].Reason, browsePrivilege) {
+		t.Errorf("partly denied: unlisted %+v", got.FilesUnlisted)
+	}
 	for _, f := range got.Files {
 		if f.Datastore == denied.name {
 			t.Errorf("file listed from the denied datastore: %+v", f)
@@ -321,8 +336,173 @@ func TestFileScanFailures(t *testing.T) {
 
 	// Nothing to list at all.
 	empty := &collector{log: discardLog}
-	if files, err := empty.collectFiles(ctx); err != nil || files != nil {
-		t.Errorf("no datastores: %v %v", files, err)
+	if files, unlisted, err := empty.collectFiles(ctx); err != nil || files != nil || unlisted != nil {
+		t.Errorf("no datastores: %v %v %v", files, unlisted, err)
+	}
+}
+
+// A datastore that is too slow, or not reached before the listing's time
+// is up, doesn't throw away the datastores that were listed: they are kept,
+// and the others are named with why.
+func TestFileScanKeepsWhatWasListed(t *testing.T) {
+	model, srv := startSim(t, func(m *simulator.Model) { m.Datastore = 2 }, nil)
+	s := connectSim(t, srv)
+	ctx := context.Background()
+	inv, fs, err := s.Collect(ctx, discardLog)
+	if err != nil || fs == nil || len(fs.col.browse) != 2 {
+		t.Fatalf("collect: %v, %+v", err, fs)
+	}
+	// The VMs live on LocalDS_0; make the other one slow to answer.
+	slow := fs.col.browse[0]
+	if slow.name == "LocalDS_0" {
+		slow = fs.col.browse[1]
+	}
+	release := make(chan struct{})
+	model.Service.AddFaultRule(&simulator.FaultInjectionRule{
+		MethodName: "SearchDatastoreSubFolders_Task", ObjectType: "HostDatastoreBrowser", ObjectName: "*", Probability: 1, Enabled: true,
+		FaultType: simulator.FaultTypeCustom, Fault: &types.InvalidState{},
+		InclusionPropertyFilter: func(o mo.Reference) bool {
+			if o.Reference() == slow.browser {
+				<-release // never faults: only stalls until the test is done with it
+			}
+			return false
+		},
+	})
+	// Unstall first (cleanups run last first): the server's Close waits
+	// for the stalled requests, and clearing the rules for their lock.
+	var once sync.Once
+	unstall := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(func() { model.Service.ClearFaultRules() })
+	t.Cleanup(unstall)
+
+	check := func(what string, got *inventory.Inventory, reason string) {
+		t.Helper()
+		if got == nil || slices.Contains(got.NotCollected, "files") || len(got.Files) == 0 {
+			t.Fatalf("%s: listed files dropped (%v)", what, got != nil && slices.Contains(got.NotCollected, "files"))
+		}
+		for _, f := range got.Files {
+			if f.Datastore == slow.name {
+				t.Errorf("%s: file from the slow datastore: %+v", what, f)
+			}
+		}
+		if len(got.FilesUnlisted) != 1 || got.FilesUnlisted[0].Datastore != slow.name || got.FilesUnlisted[0].Reason != reason {
+			t.Errorf("%s: unlisted %+v", what, got.FilesUnlisted)
+		}
+	}
+
+	// Over the limit for one datastore.
+	old := browseTimeout
+	browseTimeout = 300 * time.Millisecond
+	got := fs.Run(ctx, inv)
+	browseTimeout = old
+	check("slow datastore", got, unlistedSlow)
+
+	// Out of time for the whole listing.
+	late, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	got = fs.Run(late, inv)
+	check("out of time", got, unlistedNoTime)
+	unstall()
+}
+
+// An open session is kept alive past vCenter's idle timeout, and once
+// vCenter no longer knows a session, a scan says the session expired.
+func TestSessionKeptAliveAndExpiry(t *testing.T) {
+	old := keepAliveEvery
+	keepAliveEvery = 100 * time.Millisecond
+	t.Cleanup(func() { keepAliveEvery = old })
+	_, srv := startSim(t, nil, nil)
+	ctx := context.Background()
+	if err := sim25.SetSessionTimeout(ctx, connectSim(t, srv).client.Client, 300*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	s := connectSim(t, srv) // sessions from now on end after 300 ms idle
+	time.Sleep(time.Second)
+	if _, _, err := s.Collect(ctx, discardLog); err != nil {
+		t.Fatalf("scan after idling past the timeout: %v", err)
+	}
+
+	// Ended (here by logging it out): the scan says the session expired.
+	if err := s.client.Logout(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := s.Collect(ctx, discardLog)
+	if !errors.Is(err, edition.ErrSessionExpired) {
+		t.Errorf("scan with an ended session: %v, want ErrSessionExpired", err)
+	}
+}
+
+// Logging out doesn't wait for a keep-alive ping stuck on a vCenter that
+// stopped answering: it is cancelled, and Logout returns within its own
+// context.
+func TestLogoutDoesNotWaitForAStuckPing(t *testing.T) {
+	old := keepAliveEvery
+	keepAliveEvery = 50 * time.Millisecond
+	t.Cleanup(func() { keepAliveEvery = old })
+	_, srv := startSim(t, nil, nil)
+
+	// A relay to vcsim that swallows everything once stalled.
+	var stalled atomic.Bool
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var conns []net.Conn
+	t.Cleanup(func() {
+		_ = ln.Close()
+		mu.Lock()
+		defer mu.Unlock()
+		for _, c := range conns {
+			_ = c.Close()
+		}
+	})
+	relay := func(dst, src net.Conn) {
+		buf := make([]byte, 32<<10)
+		for {
+			n, err := src.Read(buf)
+			if err != nil {
+				return
+			}
+			if !stalled.Load() {
+				if _, err := dst.Write(buf[:n]); err != nil {
+					return
+				}
+			}
+		}
+	}
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			up, err := net.Dial("tcp", srv.URL.Host)
+			if err != nil {
+				_ = c.Close()
+				continue
+			}
+			mu.Lock()
+			conns = append(conns, c, up)
+			mu.Unlock()
+			go relay(up, c)
+			go relay(c, up)
+		}
+	}()
+	s, err := Connect(t.Context(), Credentials{Server: ln.Addr().String(), Username: "user", Password: "pass", Fingerprint: Fingerprint(srv.Certificate())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stalled.Store(true)
+	time.Sleep(300 * time.Millisecond) // a ping is now waiting for an answer
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	done := make(chan struct{})
+	go func() { defer close(done); _ = s.Logout(ctx) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Logout still waiting for the stuck keep-alive ping")
 	}
 }
 

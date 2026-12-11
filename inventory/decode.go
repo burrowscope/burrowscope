@@ -16,6 +16,22 @@ import (
 // reasons, all together: about 25 per VM at MaxVMs.
 const MaxNested = 5_000_000
 
+// maxValueBytes bounds each value read from a scan, as JSON: one object
+// of a list (a VM with all its disks is a few KiB, with thousands still
+// under 1 MiB), one of the other members, one key. It is checked while
+// reading, so the decoder never buffers more than about twice this for
+// one value, however large the file.
+const maxValueBytes = 16 << 20
+
+// lists are the scan's object lists, lower case, as the keys are matched.
+var lists = map[string]bool{"vms": true, "hosts": true, "clusters": true, "sources": true, "resourcepools": true,
+	"datastores": true, "dvswitches": true, "dvportgroups": true, "licenses": true, "files": true, "filesunlisted": true}
+
+// maxMembers bounds the members of a scan's top-level object, a few times
+// the ~20 it has. Each member that isn't a list is decoded on its own, so
+// millions of tiny repeated or unknown members would cost minutes of CPU.
+const maxMembers = 64
+
 var (
 	errNotScan = errors.New("not a scan: expected a JSON object")
 	errNotList = errors.New("not a scan: expected a JSON array")
@@ -32,10 +48,16 @@ var (
 // and each object's lists are counted against MaxNested before the object
 // is decoded. Memory is thus bounded by the caps, whatever the file.
 //
+// Strings cost what they take in the file, so the reader bounds the bytes
+// (MaxScanBytes); one value over maxValueBytes is refused with ErrTooLarge
+// while it is read, so no single string or object is buffered in full.
+//
 // It accepts what json.Decoder.Decode into an Inventory accepts, with the
-// same result. Read and JSON errors are returned as they are.
+// same result (values over maxValueBytes aside). Read and JSON errors are
+// returned as they are.
 func Decode(r io.Reader) (*Inventory, error) {
-	d := &decoder{dec: json.NewDecoder(r)}
+	lr := &valueLimit{r: r}
+	d := &decoder{dec: json.NewDecoder(lr), lr: lr}
 	inv := new(Inventory)
 	if err := d.object(inv); err != nil {
 		return nil, err
@@ -48,12 +70,39 @@ func Decode(r io.Reader) (*Inventory, error) {
 
 type decoder struct {
 	dec    *json.Decoder
+	lr     *valueLimit
 	raw    json.RawMessage // reused for each value read
 	nested int             // elements counted against MaxNested
 }
 
+// valueLimit is the decoder's reader. It fails with ErrTooLarge once more
+// than maxValueBytes past where the current value started (next) have been
+// read. The decoder reads ahead by at most what it has buffered, which
+// this bounds too.
+type valueLimit struct {
+	r     io.Reader
+	read  int64 // bytes read so far
+	limit int64 // read may not pass this
+}
+
+func (l *valueLimit) Read(p []byte) (int, error) {
+	if l.read >= l.limit {
+		return 0, ErrTooLarge
+	}
+	if rest := l.limit - l.read; int64(len(p)) > rest {
+		p = p[:rest]
+	}
+	n, err := l.r.Read(p)
+	l.read += int64(n)
+	return n, err
+}
+
+// next starts a value (or a token): it may take up to maxValueBytes more.
+func (d *decoder) next() { d.lr.limit = d.lr.read + maxValueBytes }
+
 // object decodes the scan's top-level object into inv.
 func (d *decoder) object(inv *Inventory) error {
+	d.next()
 	tok, err := d.dec.Token()
 	if err != nil {
 		return err
@@ -65,14 +114,29 @@ func (d *decoder) object(inv *Inventory) error {
 		return errNotScan
 	}
 	other := func() int {
-		return len(inv.ResourcePools) + len(inv.Datastores) + len(inv.DVSwitches) + len(inv.DVPortGroups) + len(inv.Licenses) + len(inv.Files)
+		return len(inv.ResourcePools) + len(inv.Datastores) + len(inv.DVSwitches) + len(inv.DVPortGroups) + len(inv.Licenses) + len(inv.Files) + len(inv.FilesUnlisted)
 	}
-	for d.dec.More() {
+	listSeen := map[string]bool{}
+	for members := 0; ; members++ {
+		if d.next(); !d.dec.More() {
+			break
+		}
+		if members == maxMembers {
+			return ErrTooLarge
+		}
 		tok, err := d.dec.Token()
 		if err != nil {
 			return err
 		}
 		key, _ := tok.(string) // always a string inside an object
+		if lists[strings.ToLower(key)] {
+			// A list given twice would be read again in full each time:
+			// 64 times the caps' worth of work.
+			if listSeen[strings.ToLower(key)] {
+				return ErrTooLarge
+			}
+			listSeen[strings.ToLower(key)] = true
+		}
 		// encoding/json matches keys case-insensitively, so this does too.
 		is := func(name string) bool { return strings.EqualFold(key, name) }
 		switch {
@@ -96,6 +160,8 @@ func (d *decoder) object(inv *Inventory) error {
 			err = list(d, &inv.Licenses, func() bool { return other() >= MaxOther })
 		case is("files"):
 			err = list(d, &inv.Files, func() bool { return other() >= MaxOther })
+		case is("filesUnlisted"):
+			err = list(d, &inv.FilesUnlisted, func() bool { return other() >= MaxOther })
 		default:
 			err = d.member(inv, key)
 		}
@@ -103,6 +169,7 @@ func (d *decoder) object(inv *Inventory) error {
 			return err
 		}
 	}
+	d.next()
 	_, err = d.dec.Token() // '}'
 	return err
 }
@@ -111,6 +178,7 @@ func (d *decoder) object(inv *Inventory) error {
 // notCollected, ...; unknown ones are skipped) the way json.Unmarshal
 // would. notCollected's names and its reasons count against MaxNested.
 func (d *decoder) member(inv *Inventory, key string) error {
+	d.next()
 	if err := d.dec.Decode(&d.raw); err != nil {
 		return err
 	}
@@ -130,6 +198,7 @@ func (d *decoder) member(inv *Inventory, key string) error {
 // stopping with ErrTooLarge when full reports the list at its cap and
 // another element follows. A repeated key replaces the list.
 func list[T any](d *decoder, dst *[]T, full func() bool) error {
+	d.next()
 	tok, err := d.dec.Token()
 	if err != nil {
 		return err
@@ -142,7 +211,7 @@ func list[T any](d *decoder, dst *[]T, full func() bool) error {
 		return errNotList
 	}
 	*dst = []T{}
-	for d.dec.More() {
+	for d.next(); d.dec.More(); d.next() {
 		if full() {
 			return ErrTooLarge
 		}
@@ -158,6 +227,7 @@ func list[T any](d *decoder, dst *[]T, full func() bool) error {
 		}
 		*dst = append(*dst, v)
 	}
+	d.next()
 	_, err = d.dec.Token() // ']'
 	return err
 }

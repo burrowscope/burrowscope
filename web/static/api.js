@@ -95,7 +95,9 @@ async function request(method, path, body, raw = false) {
   const init = { method, headers, credentials: 'omit', cache: 'no-store' };
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
-    init.body = typeof body === 'string' ? body : JSON.stringify(body);
+    // A string or a file is sent as it is: a scan file is streamed from
+    // disk, never read into a string (they can be larger than one can be).
+    init.body = typeof body === 'string' || body instanceof Blob ? body : JSON.stringify(body);
   }
   const res = await fetch(path, init);
   if (res.status === 401) {
@@ -117,12 +119,38 @@ async function request(method, path, body, raw = false) {
 // call is the raw API request, for edition modules (see plugins.js).
 export const call = (method, path, body) => request(method, path, body);
 
+const SCAN_POLL_MS = 1000;
+
+// scan follows a scan, which the server runs on its own: a connect or
+// refresh answers when the scan has finished, or, when it takes longer
+// (behind a proxy that drops slow requests too), at once with
+// { scanning: true }. GET /api/scan then answers the same way until the
+// scan is done, and finally as the connect or refresh would have.
+let scanning = null; // the id of the scan being followed
+
+async function scan(started) {
+  scanning = null;
+  try {
+    let res = await started;
+    while (res?.scanning === true) {
+      scanning = res.id;
+      await new Promise((r) => setTimeout(r, SCAN_POLL_MS));
+      res = await request('GET', '/api/scan?id=' + encodeURIComponent(String(res.id)));
+    }
+    return res;
+  } finally {
+    scanning = null;
+  }
+}
+
 export const api = {
   state: () => request('GET', '/api/state'),
-  connect: (creds) => request('POST', '/api/connect', creds),
+  connect: (creds) => scan(request('POST', '/api/connect', creds)),
   demo: () => request('POST', '/api/demo'),
-  importScan: (text) => request('POST', '/api/import', text),
-  refresh: () => request('POST', '/api/refresh'),
+  importScan: (file) => request('POST', '/api/import', file),
+  refresh: () => scan(request('POST', '/api/refresh')),
+  // Before the first 202 there is no id yet: then the running scan.
+  cancelScan: () => request('POST', '/api/scan/cancel' + (scanning == null ? '' : '?id=' + encodeURIComponent(String(scanning)))),
   disconnect: () => request('POST', '/api/disconnect'),
   overview: () => request('GET', '/api/overview'),
   logs: (after) => request('GET', '/api/logs?after=' + encodeURIComponent(String(after))),

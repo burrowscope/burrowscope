@@ -4,6 +4,9 @@
 package report_test
 
 import (
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -84,6 +87,62 @@ func TestNotCollectedIsReported(t *testing.T) {
 	}
 	if vms.Rows == nil {
 		t.Error("empty view rows should be [] not nil so JSON is an array")
+	}
+}
+
+// Datastores whose files could not be listed make the views built from the
+// file listing say they are incomplete, and the overview too; the other
+// views don't.
+func TestPartialFilesAreReported(t *testing.T) {
+	inv := &inventory.Inventory{
+		Files: []inventory.DatastoreFile{{Datastore: "ds-ok", Path: "old/old.vmdk", Type: "Virtual disk", Orphan: "Not attached to any VM"}},
+		FilesUnlisted: []inventory.UnlistedDatastore{
+			{Datastore: "ds-a", Reason: "Permission denied."}, {Datastore: "ds-b", Reason: "Permission denied."},
+			{Datastore: "ds-c", Reason: "Took too long."}, {Datastore: "ds-d", Reason: "Permission denied."},
+			{Datastore: "ds-e", Reason: "Permission denied."}, {Datastore: "ds-f", Reason: "Permission denied."},
+		},
+	}
+	r := report.Build(inv, now)
+	for _, id := range []string{"files", "orphans", "health"} {
+		v, _ := r.View(id)
+		if !v.Collected || !strings.Contains(v.Partial, "6 datastores") ||
+			!strings.Contains(v.Partial, "Permission denied (ds-a, ds-b, ds-d and 2 more)") || !strings.Contains(v.Partial, "Took too long (ds-c)") {
+			t.Errorf("%s: partial %q", id, v.Partial)
+		}
+	}
+	if vms, _ := r.View("vms"); vms.Partial != "" {
+		t.Errorf("vms: partial %q", vms.Partial)
+	}
+	if !slices.ContainsFunc(r.Overview.Attention, func(a report.Attention) bool {
+		return a.View == "files" && strings.Contains(a.Title, "6 datastores not listed") && a.Sub == "ds-a, ds-b, ds-c and 3 more"
+	}) {
+		t.Errorf("overview attention: %+v", r.Overview.Attention)
+	}
+
+	// Every datastore listed: nothing says partial.
+	inv.FilesUnlisted = nil
+	r = report.Build(inv, now)
+	if files, _ := r.View("files"); files.Partial != "" || slices.ContainsFunc(r.Overview.Attention, func(a report.Attention) bool { return a.View == "files" }) {
+		t.Errorf("complete listing: partial %q, attention %+v", files.Partial, r.Overview.Attention)
+	}
+}
+
+// A crafted scan listing very many unlisted datastores, each with its own
+// long reason, still gives a short note, quickly.
+func TestPartialNoteIsBounded(t *testing.T) {
+	inv := &inventory.Inventory{}
+	long := strings.Repeat("x", 500)
+	for i := range 100_000 {
+		inv.FilesUnlisted = append(inv.FilesUnlisted, inventory.UnlistedDatastore{Datastore: long, Reason: strconv.Itoa(i) + long})
+	}
+	start := time.Now()
+	r := report.Build(inv, now)
+	files, _ := r.View("files")
+	if len(files.Partial) > 5_000 || !strings.Contains(files.Partial, "99995 other reasons") {
+		t.Errorf("partial note of %d bytes: %.300s", len(files.Partial), files.Partial)
+	}
+	if took := time.Since(start); took > 10*time.Second {
+		t.Errorf("report took %v", took)
 	}
 }
 

@@ -38,6 +38,12 @@ const defaultAddr = "127.0.0.1:7600"
 // tests can watch it happen.
 var idleQuit = 5 * time.Minute
 
+// shutdownTimeout bounds closing the app at exit: logging out of vCenter
+// (10 s at most, see server.Server.Shutdown), then the edition's extension
+// (Pro waits up to 30 s there for scans being saved to history). The free
+// edition has no extension, so it is done as soon as it has logged out.
+const shutdownTimeout = 45 * time.Second
+
 // openBrowser is browser.Open; a var so tests never launch a real browser.
 var openBrowser = browser.Open
 
@@ -263,10 +269,12 @@ func waitAndShutdown(ctx context.Context, app *server.Server, httpSrv *http.Serv
 	case <-ctx.Done():
 	}
 	fmt.Fprintln(stdout, "\nShutting down…")
-	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	appCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
 	defer cancel()
-	app.Shutdown(shutdownCtx)
-	if err := httpSrv.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	app.Shutdown(appCtx)
+	httpCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if err := httpSrv.Shutdown(httpCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	return nil

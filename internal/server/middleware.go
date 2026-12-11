@@ -4,9 +4,11 @@
 package server
 
 import (
+	"compress/gzip"
 	"context"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -127,3 +129,64 @@ func accessLog(log *slog.Logger, next http.Handler) http.Handler {
 		log.Debug("http", "method", r.Method, "path", r.URL.Path, "status", rec.status, "took", time.Since(start).Round(time.Millisecond))
 	})
 }
+
+// gzipped compresses next's response when the client accepts gzip: views
+// of a large scan are tens of megabytes of JSON. It is only for responses
+// of scan data. A response that carries a secret (the token from
+// /api/session or /api/login) is never compressed: with text an attacker
+// controls (a VM name) in the same compressed body, its size would give
+// the secret away a guess at a time (BREACH). Scan data travels only after
+// the token check, and the token is in the request, never in these
+// responses.
+func gzipped(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Add("Vary", "Accept-Encoding")
+		if !acceptsGzip(r.Header.Values("Accept-Encoding")) {
+			next(w, r)
+			return
+		}
+		w.Header().Set("Content-Encoding", "gzip")
+		gz, _ := gzip.NewWriterLevel(w, gzip.BestSpeed) // a valid level: no error
+		defer func() { _ = gz.Close() }()
+		next(&gzipWriter{ResponseWriter: w, gz: gz}, r)
+	}
+}
+
+// acceptsGzip reports whether Accept-Encoding allows gzip (q above 0).
+func acceptsGzip(values []string) bool {
+	for _, v := range values {
+		for _, part := range strings.Split(v, ",") {
+			name, params, _ := strings.Cut(part, ";")
+			if !strings.EqualFold(strings.TrimSpace(name), "gzip") {
+				continue
+			}
+			q := 1.0
+			if k, val, ok := strings.Cut(strings.TrimSpace(params), "="); ok && strings.EqualFold(strings.TrimSpace(k), "q") {
+				f, err := strconv.ParseFloat(strings.TrimSpace(val), 64)
+				if err != nil {
+					continue
+				}
+				q = f
+			}
+			if q > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// gzipWriter sends what is written through gz.
+type gzipWriter struct {
+	http.ResponseWriter
+	gz *gzip.Writer
+}
+
+func (g *gzipWriter) WriteHeader(code int) {
+	g.Header().Del("Content-Length") // of the uncompressed body
+	g.ResponseWriter.WriteHeader(code)
+}
+
+func (g *gzipWriter) Write(b []byte) (int, error) { return g.gz.Write(b) }
+
+func (g *gzipWriter) Unwrap() http.ResponseWriter { return g.ResponseWriter }

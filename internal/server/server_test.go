@@ -4,6 +4,7 @@
 package server
 
 import (
+	"compress/gzip"
 	"crypto/tls"
 	"encoding/json"
 	"io"
@@ -515,5 +516,76 @@ func TestSavedScanAgesAsOfCollection(t *testing.T) {
 	w := do(t, s, req{path: "/api/views/snapshots"})
 	if !strings.Contains(w.Body.String(), `"3 days"`) || strings.Contains(w.Body.String(), `"63 days"`) {
 		t.Errorf("snapshot age not as of the scan: %s", w.Body.String())
+	}
+}
+
+// Download names carry the scan's time in local time, and a CSV of a view
+// missing datastores' files says it is partial; the view itself says why.
+func TestDownloadNamesAndPartialFiles(t *testing.T) {
+	defer func(l *time.Location) { time.Local = l }(time.Local)
+	time.Local = time.FixedZone("UTC-5", -5*60*60)
+	s := newTestServer(t)
+	scan := `{"schemaVersion":1,"source":{"kind":"live","server":"vc1","collectedAt":"2026-12-11T10:30:00Z"},` +
+		`"files":[{"datastore":"ds1","path":"a/a.vmdk","type":"Virtual disk"}],` +
+		`"filesUnlisted":[{"datastore":"ds2","reason":"Permission denied."}]}`
+	if w := do(t, s, req{method: http.MethodPost, path: "/api/import", body: scan}); w.Code != http.StatusOK {
+		t.Fatalf("import: %d %s", w.Code, w.Body.String())
+	}
+	for path, want := range map[string]string{
+		"/api/export/csv/files":   "burrowscope-vc1-files-partial-20261211-0530.csv",
+		"/api/export/csv/orphans": "burrowscope-vc1-orphans-partial-20261211-0530.csv",
+		"/api/export/csv/vms":     "burrowscope-vc1-vms-20261211-0530.csv",
+		"/api/export/xlsx":        "burrowscope-vc1-all-20261211-0530.xlsx",
+		"/api/export/json":        "burrowscope-vc1-scan-20261211-0530.json",
+	} {
+		if got := do(t, s, req{path: path}).Header().Get("Content-Disposition"); got != `attachment; filename="`+want+`"` {
+			t.Errorf("%s: %s, want %s", path, got, want)
+		}
+	}
+	var files struct {
+		Partial string `json:"partial"`
+	}
+	if err := json.Unmarshal(do(t, s, req{path: "/api/views/files"}).Body.Bytes(), &files); err != nil || !strings.Contains(files.Partial, "ds2") {
+		t.Errorf("files view partial %q (%v)", files.Partial, err)
+	}
+	if !strings.Contains(do(t, s, req{path: "/api/export/json"}).Body.String(), `"filesUnlisted":[{"datastore":"ds2"`) {
+		t.Error("saved scan lost filesUnlisted")
+	}
+}
+
+// Scan data is gzipped for a browser that accepts it, and reads the same;
+// responses with a secret in them (the token) never are (BREACH).
+func TestScanDataIsGzipped(t *testing.T) {
+	s := newTestServer(t)
+	do(t, s, req{method: http.MethodPost, path: "/api/demo"})
+	gz := map[string]string{"Accept-Encoding": "gzip, deflate, br"}
+	for _, path := range []string{"/api/overview", "/api/views", "/api/views/vms", "/api/export/csv/vms", "/api/export/json"} {
+		plain := do(t, s, req{path: path})
+		w := do(t, s, req{path: path, headers: gz})
+		if w.Code != http.StatusOK || w.Header().Get("Content-Encoding") != "gzip" || !strings.Contains(w.Header().Get("Vary"), "Accept-Encoding") {
+			t.Errorf("%s: %d, Content-Encoding %q, Vary %q", path, w.Code, w.Header().Get("Content-Encoding"), w.Header().Get("Vary"))
+			continue
+		}
+		zr, err := gzip.NewReader(w.Body)
+		if err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		got, err := io.ReadAll(zr)
+		if err != nil || string(got) != plain.Body.String() {
+			t.Errorf("%s: gzipped body differs (%v): %d bytes vs %d", path, err, len(got), plain.Body.Len())
+		}
+		if plain.Header().Get("Content-Encoding") != "" {
+			t.Errorf("%s: compressed without Accept-Encoding", path)
+		}
+		if w := do(t, s, req{path: path, headers: map[string]string{"Accept-Encoding": "gzip;q=0, br"}}); w.Header().Get("Content-Encoding") != "" {
+			t.Errorf("%s: compressed though gzip;q=0", path)
+		}
+	}
+
+	// The launch code's answer carries the token: never compressed.
+	s = New(Config{Port: testPort, Static: fstest.MapFS{}, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	w := do(t, s, req{method: http.MethodPost, path: "/api/session", body: `{"boot":"` + s.BootCode() + `"}`, noAuth: true, headers: gz})
+	if w.Code != http.StatusOK || w.Header().Get("Content-Encoding") != "" || !strings.Contains(w.Body.String(), s.Token()) {
+		t.Errorf("session: %d, Content-Encoding %q", w.Code, w.Header().Get("Content-Encoding"))
 	}
 }

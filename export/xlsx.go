@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf16"
@@ -177,11 +178,14 @@ var units = map[report.Unit]numeric{
 // columnUnits picks each column's unit: the one unit its numeric cells
 // share, or UnitNone (all text) when there is none or they disagree.
 func columnUnits(v report.View) []report.Unit {
-	out := make([]report.Unit, len(v.Columns))
-	for i := range v.Columns {
+	n := len(v.Header())
+	out := make([]report.Unit, n)
+	var cells []report.Cell
+	for i := range n {
 		var u report.Unit
-		for _, r := range v.Rows {
-			c := r.Cells[i]
+		for ri := range v.Rows {
+			cells = v.RowCells(ri, cells)
+			c := cells[i]
 			if c.Num == nil || c.Unit == report.UnitNone {
 				continue
 			}
@@ -201,10 +205,11 @@ func columnUnits(v report.View) []report.Unit {
 
 func worksheet(w io.Writer, v report.View) error {
 	colUnits := columnUnits(v)
-	header := make([]string, len(v.Columns))
-	for i, c := range v.Columns {
+	header := slices.Clone(v.Header())
+	for i, c := range header {
 		header[i] = c + units[colUnits[i]].suffix
 	}
+	var cells []report.Cell
 
 	var b bytes.Buffer
 	b.WriteString(xmlHeader + `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">`)
@@ -213,8 +218,9 @@ func worksheet(w io.Writer, v report.View) error {
 		b.WriteString(`<cols>`)
 		for i, c := range header {
 			width := len(c)
-			for _, r := range v.Rows {
-				width = max(width, min(len([]rune(r.Cells[i].Text)), 60))
+			for ri := range v.Rows {
+				cells = v.RowCells(ri, cells)
+				width = max(width, min(len([]rune(cells[i].Text)), 60))
 			}
 			fmt.Fprintf(&b, `<col min="%d" max="%d" width="%d" customWidth="1"/>`, i+1, i+1, width+2)
 		}
@@ -226,11 +232,16 @@ func worksheet(w io.Writer, v report.View) error {
 		writeText(&b, cellRef(i, 1), h, styleHeader)
 	}
 	b.WriteString(`</row>`)
-	for ri, r := range v.Rows {
+	for ri := range v.Rows {
 		n := ri + 2
 		fmt.Fprintf(&b, `<row r="%d">`, n)
-		for i, c := range r.Cells {
-			if spec, ok := units[colUnits[i]]; ok && c.Num != nil && c.Unit == colUnits[i] {
+		cells = v.RowCells(ri, cells)
+		for i, c := range cells {
+			u := report.UnitNone // a note row wider than the columns has none
+			if i < len(colUnits) {
+				u = colUnits[i]
+			}
+			if spec, ok := units[u]; ok && c.Num != nil && c.Unit == u {
 				if val := spec.convert(*c.Num); !math.IsNaN(val) && !math.IsInf(val, 0) {
 					fmt.Fprintf(&b, `<c r="%s" s="%d"><v>%s</v></c>`, cellRef(i, n), spec.style, strconv.FormatFloat(val, 'f', -1, 64))
 					continue
@@ -255,16 +266,46 @@ const maxCellChars = 32_767 // UTF-16 code units per cell
 var maxSheetRows = 1_048_576 // including the header row; a var for tests
 
 // fitSheet keeps a view within Excel's row limit: the rows that do not fit
-// are replaced by one row saying how many were left out.
+// are replaced by one row saying how many were left out. A partial view
+// (report.View.Partial) ends with a row saying so, since a workbook has no
+// other place for it.
 func fitSheet(v report.View) report.View {
-	if len(v.Rows)+1 <= maxSheetRows {
+	var notes []string
+	if v.Partial != "" {
+		notes = append(notes, v.Partial)
+	}
+	if len(v.Rows)+len(notes)+1 > maxSheetRows {
+		keep := maxSheetRows - 2 - len(notes) // header and the notes
+		notes = append([]string{strconv.Itoa(len(v.Rows)-keep) + " more rows not shown: Excel allows " +
+			strconv.Itoa(maxSheetRows) + " rows per sheet. Export this view as CSV to get every row."}, notes...)
+		v.Rows = v.Rows[:keep:keep]
+	}
+	if len(notes) == 0 {
 		return v
 	}
-	keep := maxSheetRows - 2 // header and note
-	note := make([]report.Cell, max(len(v.Columns), 1))
-	note[0].Text = strconv.Itoa(len(v.Rows)-keep) + " more rows not shown: Excel allows " +
-		strconv.Itoa(maxSheetRows) + " rows per sheet. Export this view as CSV to get every row."
-	v.Rows = append(v.Rows[:keep:keep], report.Row{Cells: note})
+	rows := len(v.Rows)
+	v.Rows = v.Rows[:rows:rows]
+	if v.Lead == nil {
+		for _, text := range notes {
+			cells := make([]report.Cell, max(len(v.Columns), 1))
+			cells[0].Text = text
+			v.Rows = append(v.Rows, report.Row{Cells: cells})
+		}
+		return v
+	}
+	// With a lead (report.Lead) the first column is the lead's: each note
+	// is a run of its own there, its row's own cells empty.
+	lead := &report.Lead{Column: v.Lead.Column}
+	for k, start := range v.Lead.Starts {
+		if start < rows && k < len(v.Lead.Values) {
+			lead.Starts, lead.Values = append(lead.Starts, start), append(lead.Values, v.Lead.Values[k])
+		}
+	}
+	for j, text := range notes {
+		lead.Starts, lead.Values = append(lead.Starts, rows+j), append(lead.Values, report.Cell{Text: text})
+		v.Rows = append(v.Rows, report.Row{Cells: make([]report.Cell, len(v.Columns))})
+	}
+	v.Lead = lead
 	return v
 }
 
@@ -320,5 +361,5 @@ func column(n int) string {
 }
 
 func absRange(v report.View) string {
-	return "$A$1:$" + column(max(len(v.Columns), 1)) + "$" + strconv.Itoa(len(v.Rows)+1)
+	return "$A$1:$" + column(max(len(v.Header()), 1)) + "$" + strconv.Itoa(len(v.Rows)+1)
 }

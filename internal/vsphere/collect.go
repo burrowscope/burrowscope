@@ -13,8 +13,11 @@ import (
 
 	"github.com/vmware/govmomi/fault"
 	"github.com/vmware/govmomi/license"
+	"github.com/vmware/govmomi/property"
 	"github.com/vmware/govmomi/view"
 	"github.com/vmware/govmomi/vim25"
+	"github.com/vmware/govmomi/vim25/methods"
+	"github.com/vmware/govmomi/vim25/mo"
 	"github.com/vmware/govmomi/vim25/types"
 
 	"github.com/burrowscope/burrowscope/inventory"
@@ -60,7 +63,7 @@ func (s *Session) Collect(ctx context.Context, log *slog.Logger) (*inventory.Inv
 	c := s.client.Client
 	v, err := view.NewManager(c).CreateContainerView(ctx, c.ServiceContent.RootFolder, nil, true)
 	if err != nil {
-		return nil, nil, fmt.Errorf("create inventory view: %w", err)
+		return nil, nil, sessionExpired(fmt.Errorf("create inventory view: %w", err))
 	}
 	defer func() {
 		// Destroy even if ctx was cancelled, so the view does not linger on vCenter.
@@ -119,8 +122,8 @@ func (s *Session) Collect(ctx context.Context, log *slog.Logger) (*inventory.Inv
 		}
 		t := time.Now()
 		if err := st.run(ctx); err != nil {
-			if st.optional == nil {
-				return nil, nil, fmt.Errorf("collect %s: %w", st.name, err)
+			if st.optional == nil || isNotAuthenticated(err) {
+				return nil, nil, sessionExpired(fmt.Errorf("collect %s: %w", st.name, err))
 			}
 			if ctx.Err() != nil {
 				return nil, nil, ctx.Err()
@@ -170,6 +173,60 @@ func (col *collector) collectEntities(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// pageSize is how many objects retrievePages asks vCenter for at a time.
+// A variable so tests can make pages small.
+var pageSize int32 = 500
+
+// retrievePages reads props of every object of kind in the view, at most
+// pageSize objects per request, and hands each page to convert before
+// reading the next: only one page of vCenter's answer is held at a time.
+func retrievePages[T any](ctx context.Context, v *view.ContainerView, kind string, props []string, convert func([]T)) error {
+	c := v.Client()
+	pc := property.DefaultCollector(c).Reference()
+	res, err := methods.RetrievePropertiesEx(ctx, c, &types.RetrievePropertiesEx{
+		This: pc,
+		SpecSet: []types.PropertyFilterSpec{{
+			ObjectSet: []types.ObjectSpec{{
+				Obj: v.Reference(), Skip: types.NewBool(true),
+				SelectSet: []types.BaseSelectionSpec{&types.TraversalSpec{Type: v.Reference().Type, Path: "view"}},
+			}},
+			PropSet: []types.PropertySpec{{Type: kind, PathSet: props}},
+		}},
+		Options: types.RetrieveOptions{MaxObjects: pageSize},
+	})
+	if err != nil || res.Returnval == nil {
+		return err
+	}
+	page := res.Returnval
+	for {
+		var objs []T
+		if err := mo.LoadObjectContent(page.Objects, &objs); err != nil {
+			cancelRetrieve(ctx, c, pc, page.Token)
+			return err
+		}
+		convert(objs)
+		if page.Token == "" {
+			return nil
+		}
+		next, err := methods.ContinueRetrievePropertiesEx(ctx, c, &types.ContinueRetrievePropertiesEx{This: pc, Token: page.Token})
+		if err != nil {
+			cancelRetrieve(ctx, c, pc, page.Token)
+			return err
+		}
+		page = &next.Returnval
+	}
+}
+
+// cancelRetrieve lets vCenter drop the rest of a paged answer we won't read.
+func cancelRetrieve(ctx context.Context, c *vim25.Client, pc types.ManagedObjectReference, token string) {
+	if token == "" {
+		return
+	}
+	cctx, cancel := cleanupContext(ctx)
+	defer cancel()
+	_, _ = methods.CancelRetrievePropertiesEx(cctx, c, &types.CancelRetrievePropertiesEx{This: pc, Token: token})
 }
 
 // cleanupTimeout bounds tidying up on vCenter after a scan was stopped: a

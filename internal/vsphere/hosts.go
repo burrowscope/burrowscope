@@ -17,21 +17,27 @@ import (
 	"github.com/burrowscope/burrowscope/inventory"
 )
 
+// hostProps are the properties a host is read with: only the parts host()
+// uses. The whole config.storageDevice (SCSI topology, plug-store
+// topology, ...) and runtime (sensor readings) are large on hosts with
+// many LUNs.
 var hostProps = []string{
-	"name", "summary", "runtime", "vm",
+	"name", "vm",
+	"summary.hardware", "summary.quickStats.overallCpuUsage", "summary.quickStats.overallMemoryUsage", "summary.config.product",
+	"runtime.connectionState", "runtime.powerState", "runtime.inMaintenanceMode", "runtime.bootTime",
 	"hardware.systemInfo", "hardware.biosInfo",
-	"config.network", "config.storageDevice", "config.virtualNicManagerInfo", "config.dateTimeInfo",
+	"config.network.pnic", "config.network.vswitch", "config.network.proxySwitch", "config.network.portgroup",
+	"config.network.vnic", "config.network.dnsConfig",
+	"config.storageDevice.hostBusAdapter", "config.storageDevice.scsiLun", "config.storageDevice.multipathInfo",
+	"config.virtualNicManagerInfo", "config.dateTimeInfo.ntpConfig",
 }
 
 func (col *collector) collectHosts(ctx context.Context) error {
-	var hosts []mo.HostSystem
-	if err := col.v.Retrieve(ctx, []string{"HostSystem"}, hostProps, &hosts); err != nil {
-		return err
-	}
-	for i := range hosts {
-		col.inv.Hosts = append(col.inv.Hosts, col.host(&hosts[i]))
-	}
-	return nil
+	return retrievePages(ctx, col.v, "HostSystem", hostProps, func(hosts []mo.HostSystem) {
+		for i := range hosts {
+			col.inv.Hosts = append(col.inv.Hosts, col.host(&hosts[i]))
+		}
+	})
 }
 
 func (col *collector) host(hs *mo.HostSystem) inventory.Host {

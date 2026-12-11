@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- Go 1.27.4 (`go.mod` pins the toolchain; `GOTOOLCHAIN=auto` downloads it)
+- Go 1.27.5 (`go.mod` pins the toolchain; `GOTOOLCHAIN=auto` downloads it)
 - `make`, and `node` (22+) for the JavaScript check and browser tests
 
 ```sh

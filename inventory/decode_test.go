@@ -69,6 +69,7 @@ func TestDecodeMatchesPlainDecoder(t *testing.T) {
 		"minimal":         `{` + v + `}`,
 		"empty lists":     `{` + v + `,"vms":[],"hosts":[],"sources":[],"notCollected":[]}`,
 		"null lists":      `{` + v + `,"vms":null,"files":null,"notCollectedReasons":null}`,
+		"unlisted":        `{` + v + `,"filesUnlisted":[{"datastore":"ds","reason":"r","origin":""}]}`,
 		"keys any case":   `{"SchemaVersion":1,"VMS":[{"Name":"a","DISKS":[{"label":"d"}]}],"Hosts":[{"name":"h"}]}`,
 		"unknown keys":    `{` + v + `,"future":[1,2,{"x":[]}],"vms":[{"name":"a","later":{"y":[3]}}]}`,
 		"trailing data":   `{` + v + `,"vms":[{"name":"a"}]} trailing`,
@@ -150,10 +151,85 @@ func TestDecodeStopsAtTheCaps(t *testing.T) {
 		t.Errorf("many VMs: %v after %d MB, %d MB at the cap", err, alloc>>20, atCap>>20)
 	}
 
+	// Unlisted datastores count with the other objects, so a scan can't
+	// hold millions of them for the report to describe.
+	unlisted := []byte(`{"schemaVersion":1,"filesUnlisted":[{}` + strings.Repeat(`,{}`, inventory.MaxOther) + `]}`)
+	if _, err := inventory.Decode(bytes.NewReader(unlisted)); !errors.Is(err, inventory.ErrTooLarge) {
+		t.Errorf("many unlisted datastores: %v", err)
+	}
+
 	// One VM with ten million disks: 30 MB, ~3 GB decoded in full.
 	disks := []byte(`{"schemaVersion":1,"vms":[{"disks":[{}` + strings.Repeat(`,{}`, 10_000_000) + `]}]}`)
 	alloc, err = decodeAlloc(disks)
 	if !errors.Is(err, inventory.ErrTooLarge) || alloc > 4*uint64(len(disks)) {
 		t.Errorf("many disks: %v after %d MB", err, alloc>>20)
+	}
+}
+
+// A scan at the object caps, made of objects the size of the demo's, fits
+// under the byte cap: a scan BurrowScope saved or exported itself can be
+// opened again. (At 256 MiB, ~52,000 VMs with their files was the limit.)
+func TestByteCapFitsTheObjectCaps(t *testing.T) {
+	inv := demo.Inventory(time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC))
+	each := func(list any, n int) int64 {
+		b, err := json.Marshal(list)
+		if err != nil || n == 0 {
+			t.Fatalf("demo list of %d: %v", n, err)
+		}
+		return int64(len(b)) / int64(n)
+	}
+	need := inventory.MaxVMs*each(inv.VMs, len(inv.VMs)) +
+		inventory.MaxHosts*each(inv.Hosts, len(inv.Hosts)) +
+		inventory.MaxClusters*each(inv.Clusters, len(inv.Clusters)) +
+		inventory.MaxOther*each(inv.Files, len(inv.Files))
+	if need > inventory.MaxScanBytes {
+		t.Errorf("a scan at the caps is ~%d MiB, over MaxScanBytes (%d MiB)", need>>20, inventory.MaxScanBytes>>20)
+	}
+}
+
+// One value (a VM, a member such as source, a key) larger than any real
+// one is refused while it is read, before the decoder buffers all of it: a
+// file the size of the byte cap must not become a single huge string held
+// three times over (read buffer, raw copy, decoded).
+func TestDecodeRefusesAHugeValue(t *testing.T) {
+	huge := strings.Repeat("a", 128<<20)
+	for name, s := range map[string]string{
+		"annotation": `{"schemaVersion":1,"vms":[{"annotation":"` + huge + `"}]}`,
+		"member":     `{"schemaVersion":1,"source":{"server":"` + huge + `"}}`,
+		"key":        `{"schemaVersion":1,"` + huge + `":1}`,
+	} {
+		alloc, err := decodeAlloc([]byte(s))
+		// Read buffers grow by doubling to ~2×16 MiB: ~64 MiB in all.
+		if !errors.Is(err, inventory.ErrTooLarge) || alloc > 96<<20 {
+			t.Errorf("%s: %v after %d MiB", name, err, alloc>>20)
+		}
+	}
+	// A big but real value still decodes: a VM with 2,000 disks.
+	disks := `{"schemaVersion":1,"vms":[{"name":"big","disks":[` + strings.TrimSuffix(strings.Repeat(`{"label":"Hard disk","fileName":"[datastore-with-a-long-name] some-vm/some-vm_1.vmdk"},`, 2000), ",") + `]}]}`
+	if inv, err := inventory.Decode(strings.NewReader(disks)); err != nil || len(inv.VMs[0].Disks) != 2000 {
+		t.Errorf("VM with 2,000 disks: %v", err)
+	}
+}
+
+// A scan has a few members; millions of tiny ones (unknown or repeated),
+// each decoded on its own, are refused at once instead of costing minutes.
+func TestDecodeRefusesManyMembers(t *testing.T) {
+	many := []byte(`{"schemaVersion":1` + strings.Repeat(`,"a":0`, 2_000_000) + `}`)
+	start := time.Now()
+	alloc, err := decodeAlloc(many)
+	if !errors.Is(err, inventory.ErrTooLarge) || alloc > 1<<20 || time.Since(start) > 5*time.Second {
+		t.Errorf("2,000,000 members: %v after %d KiB, %v", err, alloc>>10, time.Since(start))
+	}
+}
+
+// A list given twice would be read in full each time: refused.
+func TestDecodeRefusesARepeatedList(t *testing.T) {
+	for _, s := range []string{
+		`{"schemaVersion":1,"files":[{}],"files":[{}]}`,
+		`{"schemaVersion":1,"vms":[],"VMs":[]}`,
+	} {
+		if _, err := inventory.Decode(strings.NewReader(s)); !errors.Is(err, inventory.ErrTooLarge) {
+			t.Errorf("%s: %v", s, err)
+		}
 	}
 }

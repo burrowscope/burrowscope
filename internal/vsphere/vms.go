@@ -15,20 +15,30 @@ import (
 	"github.com/burrowscope/burrowscope/inventory"
 )
 
+// vmProps are the properties a VM is read with: only the parts vm() uses.
+// The whole config (extraConfig, vApp properties, ...) or runtime
+// (featureRequirement, ...) is tens of KiB per VM, gigabytes at 30,000.
 var vmProps = []string{
-	"name", "parent", "resourcePool", "config", "runtime", "guest",
-	"summary.quickStats", "summary.storage", "summary.config.vmPathName", "snapshot", "layoutEx",
+	"name", "parent", "resourcePool",
+	"config.uuid", "config.instanceUuid", "config.template", "config.files.vmPathName", "config.annotation",
+	"config.guestId", "config.guestFullName", "config.firmware", "config.version", "config.changeTrackingEnabled",
+	"config.modified", "config.hardware", "config.cpuHotAddEnabled", "config.memoryHotAddEnabled",
+	"config.cpuAllocation", "config.memoryAllocation", "config.tools.toolsUpgradePolicy",
+	"runtime.powerState", "runtime.connectionState", "runtime.bootTime", "runtime.host",
+	"guest.guestFullName", "guest.hostName", "guest.ipAddress", "guest.toolsStatus", "guest.toolsVersionStatus2",
+	"guest.toolsRunningStatus", "guest.toolsVersion", "guest.disk", "guest.net",
+	"summary.quickStats.overallCpuUsage", "summary.quickStats.guestMemoryUsage", "summary.quickStats.balloonedMemory",
+	"summary.quickStats.swappedMemory", "summary.storage", "summary.config.vmPathName", "snapshot", "layoutEx",
 }
 
+// collectVMs reads VMs a page at a time and converts each page before the
+// next is read, so vCenter's answer for every VM is never held at once.
 func (col *collector) collectVMs(ctx context.Context) error {
-	var vms []mo.VirtualMachine
-	if err := col.v.Retrieve(ctx, []string{"VirtualMachine"}, vmProps, &vms); err != nil {
-		return err
-	}
-	for i := range vms {
-		col.inv.VMs = append(col.inv.VMs, col.vm(&vms[i]))
-	}
-	return nil
+	return retrievePages(ctx, col.v, "VirtualMachine", vmProps, func(vms []mo.VirtualMachine) {
+		for i := range vms {
+			col.inv.VMs = append(col.inv.VMs, col.vm(&vms[i]))
+		}
+	})
 }
 
 func (col *collector) vm(m *mo.VirtualMachine) inventory.VM {
@@ -71,8 +81,9 @@ func (col *collector) vm(m *mo.VirtualMachine) inventory.VM {
 		}
 	}
 	cfg := m.Config
-	if cfg == nil {
-		// Inaccessible or orphaned VMs have no config, but their files are
+	if cfg == nil || cfg.Files.VmPathName == "" {
+		// Inaccessible or orphaned VMs have no config (read by parts, it
+		// may come back empty rather than missing), but their files are
 		// still theirs: claim the VMX from the summary and, as the disks
 		// are unknown, its folder.
 		if p := m.Summary.Config.VmPathName; p != "" {

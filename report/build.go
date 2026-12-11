@@ -7,7 +7,9 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/burrowscope/burrowscope/inventory"
 )
@@ -17,6 +19,7 @@ import (
 func Build(inv *inventory.Inventory, now time.Time) *Report {
 	ix := newIndex(inv, now)
 	r := &Report{byID: map[string]int{}}
+	partial := filesPartial(inv)
 	for i, s := range specs {
 		rows := s.build(ix)
 		if rows == nil {
@@ -27,10 +30,61 @@ func Build(inv *inventory.Inventory, now time.Time) *Report {
 			Columns: s.cols, Rows: rows, Collected: !slices.Contains(inv.NotCollected, s.id),
 			Note: inv.NotCollectedReasons[s.id],
 		})
+		if filesViews[s.id] && r.Views[i].Collected {
+			r.Views[i].Partial = partial
+		}
 		r.byID[s.id] = i
 	}
 	r.Overview = ix.overview()
 	return r
+}
+
+// filesViews are the views built from the datastore file listing:
+// incomplete when some datastores could not be listed.
+var filesViews = map[string]bool{"files": true, "orphans": true, "health": true}
+
+// filesPartial says which datastores' files are missing from the scan, and
+// why, grouped by reason; "" when none is. A saved scan is untrusted, so
+// the text is bounded however many datastores and reasons it lists.
+func filesPartial(inv *inventory.Inventory) string {
+	if len(inv.FilesUnlisted) == 0 {
+		return ""
+	}
+	const shownReasons, shownNames, maxRunes = 5, 3, 200
+	var reasons []string
+	names, count := map[string][]string{}, map[string]int{}
+	for _, u := range inv.FilesUnlisted {
+		why := clipRunes(u.Reason, maxRunes)
+		if count[why] == 0 {
+			reasons = append(reasons, why)
+		}
+		if count[why] < shownNames {
+			names[why] = append(names[why], clipRunes(u.Datastore, maxRunes))
+		}
+		count[why]++
+	}
+	var b strings.Builder
+	b.WriteString("Incomplete: the files on " + plural(len(inv.FilesUnlisted), "datastore", "datastores") +
+		" could not be listed, so they are missing here, and so are any orphaned files on them.")
+	for _, why := range reasons[:min(len(reasons), shownReasons)] {
+		list := strings.Join(names[why], ", ")
+		if extra := count[why] - shownNames; extra > 0 {
+			list += " and " + strconv.Itoa(extra) + " more"
+		}
+		b.WriteString(" " + strings.TrimSuffix(why, ".") + " (" + list + ").")
+	}
+	if extra := len(reasons) - shownReasons; extra > 0 {
+		b.WriteString(" " + plural(extra, "other reason", "other reasons") + " for the rest.")
+	}
+	return b.String()
+}
+
+// clipRunes shortens s to at most n runes, ending it with "…".
+func clipRunes(s string, n int) string {
+	if utf8.RuneCountInString(s) <= n {
+		return s
+	}
+	return string([]rune(s)[:n-1]) + "…"
 }
 
 func (ix *index) overview() Overview {
@@ -130,6 +184,17 @@ func (ix *index) overview() Overview {
 			Memory:  wholePct(float64(t.memUsedMB*mib), float64(t.memBytes)),
 			Storage: wholePct(float64(t.dsUsed), float64(t.dsCap)),
 		})
+	}
+	if n := len(inv.FilesUnlisted); n > 0 {
+		names := make([]string, 0, 3)
+		for _, u := range inv.FilesUnlisted[:min(n, 3)] {
+			names = append(names, clipRunes(u.Datastore, 200))
+		}
+		sub := strings.Join(names, ", ")
+		if n > 3 {
+			sub += " and " + strconv.Itoa(n-3) + " more"
+		}
+		ov.Attention = append(ov.Attention, Attention{Severity: ToneMuted, Title: "Datastore files incomplete: " + plural(n, "datastore", "datastores") + " not listed", Sub: sub, View: "files"})
 	}
 	return ov
 }

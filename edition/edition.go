@@ -71,6 +71,19 @@ type Combiner interface {
 	Combine(inv *inventory.Inventory) *inventory.Inventory
 }
 
+// ReportCombiner is a Combiner that also makes the report of the scan its
+// Combine returned (e.g. from each vCenter's own report, with
+// report.BuildOverview for the whole and report.Lead for the vCenter
+// column), so the server doesn't build a report of the combined scan only
+// for Augment to replace it. CombinedReport gets the scan Combine returned
+// (never the loaded scan itself) and the time ages are counted from; nil
+// has the server build the report as usual. Augment still runs after it.
+// Like Combine it runs one rebuild at a time.
+type ReportCombiner interface {
+	Combiner
+	CombinedReport(inv *inventory.Inventory, asOf time.Time) *report.Report
+}
+
 // Rescanner is an Extension that holds its own live scans: Refresh rescans
 // them too (after the loaded scan, before the report is rebuilt), while
 // the server is busy.
@@ -140,6 +153,12 @@ type Certificate struct {
 // server that network mode's allowlist (NetworkConfig.Servers) doesn't
 // have. Its text names the servers that are allowed.
 var ErrServerNotAllowed = errors.New("server not allowed")
+
+// ErrSessionExpired is matched (errors.Is) by a Scan error when vCenter no
+// longer knows the session: it ended it (idle timeout, an administrator),
+// so scanning again needs a new Connect with the password. BurrowScope
+// keeps sessions alive while they are open, so this is rare.
+var ErrSessionExpired = errors.New("the vCenter session has expired")
 
 // UntrustedCertificate returns the certificate a Connect error is about,
 // if the error is that the certificate is not trusted.

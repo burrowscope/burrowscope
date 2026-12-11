@@ -76,6 +76,22 @@ what it defends against and how.
 `Cross-Origin-Resource-Policy`, `Cross-Origin-Embedder-Policy`,
 `Permissions-Policy`, `Cache-Control: no-store`.
 
+### Compression (BREACH)
+Scan data (overview, views, row details, CSV and JSON exports) is gzipped
+when the browser accepts it: a large scan's views are tens of megabytes of
+JSON. Responses that carry a secret are never compressed: `/api/session`
+and `/api/login` (the token). Nor are the small ones (`/api/auth`,
+`/api/state`, the live log) and an edition's own routes. BREACH needs a
+secret and attacker-chosen text in the same compressed body, plus a way to
+watch its size over many requests. The token is sent in the request's
+`Authorization` header, never in a compressed response, so there is
+nothing to recover from their sizes. The compressed responses do mix
+untrusted text (VM names, annotations) with the rest of the scan; using
+that to recover, say, a password written in an annotation would need
+someone who can rename VMs, trigger a rescan for every guess, and watch
+the encrypted traffic (in local mode it never leaves the machine). That
+is accepted. XLSX is already a zip and isn't compressed again.
+
 ### XSS
 - The app builds all DOM through `h()` in `web/static/dom.js`. Inventory
   values only ever become **text nodes**. Attributes come from a whitelist,
@@ -109,14 +125,20 @@ what it defends against and how.
   limit Excel would call the file corrupt.
 
 ### Input limits
-- Connect body ≤ 16 KiB; saved-scan import ≤ 256 MiB, at most 2 read at
-  once (a third answers 503 with Retry-After, so uploads can't run the
-  server out of memory); header ≤ 64 KiB; read-header timeout 10 s.
+- Connect body ≤ 16 KiB; saved-scan import ≤ 2 GiB
+  (`inventory.MaxScanBytes`: a scan at the object caps is ~700–900 MiB),
+  at most 2 read at once (a third answers 503 with Retry-After, so uploads
+  can't run the server out of memory); header ≤ 64 KiB; read-header
+  timeout 10 s. The page sends a scan file straight from disk, never as
+  one string.
 - The server field accepts only `host` or `host:port` (hostname or IP; no
   scheme, path, query, userinfo or whitespace). The connection always goes
   to `https://<host>/sdk`.
 - Imports have to match `SchemaVersion` and stay under object-count caps
-  (VMs, hosts, clusters, other, vCenters). Their content is rendered as
+  (VMs, hosts, clusters, other, vCenters; `filesUnlisted` counts as
+  other). The note that lists unlisted datastores shows at most 5 reasons
+  and 3 names each, every one cut to 200 characters, so a crafted list
+  can't make it huge or slow to build. Their content is rendered as
   text like any other inventory.
 - The caps are enforced while a scan is decoded (`inventory.Decode`), not
   after: JSON is far smaller than what it decodes to (an empty VM is 3
@@ -128,6 +150,24 @@ what it defends against and how.
   paths, ...) and `notCollected` share a budget of 5,000,000 elements,
   counted in each object's JSON before it is decoded. A test checks that a
   million empty VMs cost no more to refuse than one past the cap.
+- The scan object may have at most 64 members (it has ~20): each member
+  that isn't a list is decoded on its own, so millions of tiny repeated
+  or unknown members would otherwise cost minutes of CPU. A list given
+  twice is refused too (each would be read in full).
+- Accepted: strings cost what they take in the file, so a 2 GiB scan
+  holds ~2 GiB of text, and two imports may run at once. In the free
+  edition that is the user's own file; a shared network-mode server may
+  want a memory limit (`GOMEMLIMIT`) or fewer import slots.
+- Each value read (one object of a list, one other member, one key) may
+  be at most 16 MiB of JSON. The limit is in the reader under the JSON
+  decoder, so a huge string is refused before the decoder buffers it
+  (a 64 MiB key used to allocate ~900 MB as it was decoded; refusing it
+  now allocates ~64 MB). So decoding holds at most ~32 MiB beyond what it keeps, and
+  what it keeps is bounded by the object caps plus the file's own text:
+  a hostile 2 GiB file of 15 MiB strings peaked at 2.1 GB, a real
+  160,000-VM scan (720 MiB) at 2.9 GB. Go 1.27.5 or later is required
+  (`go.mod`'s toolchain): it fixes GO-2026-7038, where hostile JSON made
+  `encoding/json` build error values out of proportion to its size.
 - Report building is linear in the size of the scan. Cross-references
   (files per datastore, port groups per switch, VMs and datastores per
   cluster) are indexed once, so a crafted file can't make it multiply two
@@ -296,8 +336,29 @@ what it defends against and how.
 - Only read operations are used (property collector, license listing). Use
   an account with the **Read-only** role.
 - The session is logged out on disconnect, on replacing a scan, and on
-  shutdown. Shutdown also cancels a scan still in progress, and that scan
-  logs out its own session.
+  shutdown. Shutdown also cancels a scan still in progress and waits for
+  it to log out its own session.
+- A scan runs as a server job, not in its request, so it survives a
+  reverse proxy's timeout. Following it (`GET /api/scan?id=`) and
+  cancelling it (`POST /api/scan/cancel?id=`) are API calls like the others: Host,
+  Origin and token checks (and network mode's sign-in and `Guard`). In
+  network mode everyone signed in shares the workspace, so anyone may
+  follow or cancel the running scan, as anyone may close the scan; the
+  answer kept for followers is the error or "done" (the state is built
+  for whoever asks), never the password. A page follows the scan by the
+  id it was given, so it never takes a later scan's answer for its own
+  (cancelling without an id, before the page has one, stops whichever
+  scan runs). A scan that panics logs out the session it opened.
+  A panic in a scan (an answer the collector didn't expect) ends that
+  scan with an error, not the process. At shutdown that logout gets at most 10 s, so
+  an unreachable vCenter can't use up the edition extension's time to
+  close.
+- While connected, the session is kept alive with a `GetCurrentTime` call
+  every 5 minutes (the password is not kept, so an expired session can't
+  be renewed). This keeps a read-only session open for as long as
+  BurrowScope stays connected; Disconnect, a new scan, Quit or shutdown
+  ends it. If vCenter ends it anyway, Refresh drops it and says to connect
+  again.
 
 ### Process and supply chain
 - Opening the browser never uses a shell. It runs `/usr/bin/open` (macOS),

@@ -2,10 +2,10 @@
 # image, run as a non-root user with nothing writable. See docs/container.md
 # for the run command; it publishes the port to the host's loopback only.
 
-# golang:1.27.4-alpine, pinned by digest. It runs on the build machine's
+# golang:1.27.5-alpine, pinned by digest. It runs on the build machine's
 # platform and cross-compiles for the target, so the Arm image (make
 # docker-images) needs no emulation.
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download

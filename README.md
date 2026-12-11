@@ -74,7 +74,7 @@ writable. Details: [docs/container.md](docs/container.md).
 
 ## Requirements
 
-- Go **1.27.4** to build (pinned in `go.mod`; `GOTOOLCHAIN=auto` fetches it).
+- Go **1.27.5** to build (pinned in `go.mod`; `GOTOOLCHAIN=auto` fetches it).
 - vCenter Server or ESXi 6.7+ and an account with the **Read-only** role.
   Two optional privileges fill two more views:
   - *Global → Licenses* for **Licenses**

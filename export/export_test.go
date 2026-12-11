@@ -220,6 +220,29 @@ func TestXLSXFitsExcelLimits(t *testing.T) {
 	}
 }
 
+// A partial view's sheet ends with a row saying what is missing, within
+// the row limit too.
+func TestXLSXSaysWhenAViewIsPartial(t *testing.T) {
+	v := report.View{ID: "files", Label: "Files", Columns: []string{"Path", "Size"}, Partial: "Incomplete: the files on 2 datastores could not be listed."}
+	for range 3 {
+		v.Rows = append(v.Rows, report.Row{Cells: []report.Cell{{Text: "a.vmdk"}, {Text: "1"}}})
+	}
+	got := sheetXML(t, v)
+	if strings.Count(got, `<row `) != 5 || !strings.Contains(got, "Incomplete: the files on 2 datastores") {
+		t.Errorf("partial sheet: %d rows: %s", strings.Count(got, `<row `), got)
+	}
+	if len(v.Rows) != 3 {
+		t.Error("fitSheet changed the report's rows")
+	}
+
+	defer func(n int) { maxSheetRows = n }(maxSheetRows)
+	maxSheetRows = 4 // header + 3 rows
+	got = sheetXML(t, v)
+	if strings.Count(got, `<row `) != 4 || !strings.Contains(got, "2 more rows") || !strings.Contains(got, "Incomplete:") {
+		t.Errorf("partial sheet at the limit: %d rows: %s", strings.Count(got, `<row `), got)
+	}
+}
+
 func sheetXML(t *testing.T, v report.View) string {
 	t.Helper()
 	var buf bytes.Buffer
@@ -297,5 +320,47 @@ func TestXLSXPercentKeepsOneDecimal(t *testing.T) {
 	xfs := strings.Split(styles[xfStart:], "<xf ")
 	if got := "<xf " + xfs[stylePercent+1]; !strings.HasPrefix(got, want) {
 		t.Errorf("percent style is %q, want 0.0%% (%s)", got, want)
+	}
+}
+
+// A view's lead column (report.Lead) is the sheet's first column, with
+// its unit, and the notes at the end stay in column A.
+func TestXLSXWritesTheLeadColumn(t *testing.T) {
+	gib := float64(1 << 30)
+	v := report.View{ID: "vms", Label: "VMs", Columns: []string{"Name"}, Partial: "Incomplete: some datastores.",
+		Lead: &report.Lead{Column: "vCenter", Values: []report.Cell{{Text: "vc1"}, {Text: "2", Num: &gib, Unit: report.UnitBytes}}, Starts: []int{0, 2}}}
+	for _, n := range []string{"a", "b", "c", "d"} {
+		v.Rows = append(v.Rows, report.Row{Cells: []report.Cell{{Text: n}}})
+	}
+	got := sheetXML(t, v)
+	for _, want := range []string{
+		`<c r="A1" t="inlineStr" s="1"><is><t xml:space="preserve">vCenter (GiB)</t>`,
+		`<c r="B1" t="inlineStr" s="1"><is><t xml:space="preserve">Name</t>`,
+		`<c r="A2" t="inlineStr"><is><t xml:space="preserve">vc1</t>`, `<c r="B2" t="inlineStr"><is><t xml:space="preserve">a</t>`,
+		`<c r="A3" t="inlineStr"><is><t xml:space="preserve">vc1</t>`, `<c r="B5" t="inlineStr"><is><t xml:space="preserve">d</t>`,
+		`<c r="A6" t="inlineStr"><is><t xml:space="preserve">Incomplete: some datastores.</t>`,
+		`<autoFilter ref="A1:B6"/>`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %s in %s", want, got)
+		}
+	}
+	if !strings.Contains(got, `<c r="A4" s=`) {
+		t.Errorf("the lead's number is not a number: %s", got)
+	}
+
+	defer func(n int) { maxSheetRows = n }(maxSheetRows)
+	maxSheetRows = 4 // header + 3 rows: 1 row and the two notes
+	got = sheetXML(t, v)
+	if !strings.Contains(got, `<c r="A3" t="inlineStr"><is><t xml:space="preserve">3 more rows`) || !strings.Contains(got, `<c r="A4" t="inlineStr"><is><t xml:space="preserve">Incomplete:`) {
+		t.Errorf("notes at the row limit: %s", got)
+	}
+}
+
+// A view without columns (an extension's) still gets its notes.
+func TestXLSXNotesOnAViewWithoutColumns(t *testing.T) {
+	got := sheetXML(t, report.View{ID: "x", Label: "X", Partial: "Incomplete."})
+	if !strings.Contains(got, "Incomplete.") {
+		t.Errorf("no note: %s", got)
 	}
 }

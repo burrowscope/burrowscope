@@ -6,6 +6,8 @@
 // produces the same report.
 package report
 
+import "sort"
+
 // Tone is the status coloring of a cell. The UI maps tones to fixed CSS
 // classes; it never uses tone text as markup.
 type Tone string
@@ -91,6 +93,51 @@ type View struct {
 	Collected   bool     `json:"collected"`
 	// Note explains why a view was not collected, when known.
 	Note string `json:"note,omitempty"`
+	// Partial, when set, says the view was collected but is incomplete,
+	// and why (e.g. datastores whose files could not be listed).
+	Partial string `json:"partial,omitempty"`
+	// Lead, when set, is a column shown before Columns, whose value is the
+	// same for runs of consecutive rows: e.g. the vCenter of each row of a
+	// report of several vCenters. Adding it this way copies no row's
+	// cells. Whatever shows or exports rows must use Header and RowCells
+	// (the page and the exports here do).
+	Lead *Lead `json:"lead,omitempty"`
+}
+
+// Lead is a view's leading column (View.Lead). Row i shows Values[k] for
+// the last k with Starts[k] <= i; Starts increase. Rows before Starts[0]
+// show an empty cell.
+type Lead struct {
+	Column string `json:"column"`
+	Values []Cell `json:"values"`
+	Starts []int  `json:"starts"`
+}
+
+// at is the lead's cell in row i.
+func (l *Lead) at(i int) Cell {
+	k := sort.SearchInts(l.Starts, i+1) - 1 // the last start <= i
+	if k < 0 || k >= len(l.Values) {
+		return Cell{}
+	}
+	return l.Values[k]
+}
+
+// Header is the view's column names: the lead's first, if it has one.
+func (v View) Header() []string {
+	if v.Lead == nil {
+		return v.Columns
+	}
+	return append([]string{v.Lead.Column}, v.Columns...)
+}
+
+// RowCells is row i's cells as Header names them. Without a lead they are
+// the row's own; with one, they are built in buf (pass the last result
+// back to reuse it), valid until the next call.
+func (v View) RowCells(i int, buf []Cell) []Cell {
+	if v.Lead == nil {
+		return v.Rows[i].Cells
+	}
+	return append(append(buf[:0], v.Lead.at(i)), v.Rows[i].Cells...)
 }
 
 // Summary is a view without rows, for the sidebar.
@@ -101,6 +148,8 @@ type Summary struct {
 	Tab       string `json:"tab"`
 	Count     int    `json:"count"`
 	Collected bool   `json:"collected"`
+	// Partial is set when the view is incomplete (View.Partial says why).
+	Partial bool `json:"partial,omitempty"`
 }
 
 // KPI is a headline number on the overview.
@@ -172,7 +221,7 @@ func (r *Report) RowDetail(id string, i int) ([]Section, bool) {
 func (r *Report) Summaries() []Summary {
 	out := make([]Summary, len(r.Views))
 	for i, v := range r.Views {
-		out[i] = Summary{ID: v.ID, Group: v.Group, Label: v.Label, Tab: v.Tab, Count: len(v.Rows), Collected: v.Collected}
+		out[i] = Summary{ID: v.ID, Group: v.Group, Label: v.Label, Tab: v.Tab, Count: len(v.Rows), Collected: v.Collected, Partial: v.Partial != ""}
 	}
 	return out
 }

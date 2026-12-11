@@ -15,12 +15,30 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/vmware/govmomi"
+	"github.com/vmware/govmomi/fault"
 	"github.com/vmware/govmomi/session"
+	"github.com/vmware/govmomi/session/keepalive"
 	"github.com/vmware/govmomi/vim25"
+	"github.com/vmware/govmomi/vim25/methods"
 	"github.com/vmware/govmomi/vim25/soap"
+	"github.com/vmware/govmomi/vim25/types"
+
+	"github.com/burrowscope/burrowscope/edition"
 )
+
+// keepAliveEvery is how often an open session pings vCenter so it isn't
+// ended as idle (vCenter's default idle timeout is 30 minutes; it can be
+// set much lower). The password isn't kept, so a session that expired
+// can't be renewed: the user would have to connect again. A var so tests
+// can shorten it.
+var keepAliveEvery = 5 * time.Minute
+
+// keepAliveTimeout bounds one ping, so an unreachable vCenter can't hold
+// the keep-alive forever.
+const keepAliveTimeout = time.Minute
 
 // Credentials identify the endpoint and account to scan with.
 type Credentials struct {
@@ -39,6 +57,10 @@ type Session struct {
 	client   *govmomi.Client
 	server   string
 	username string
+	// stopPing cancels a keep-alive ping in flight, so Logout doesn't wait
+	// for one stuck on an unreachable vCenter (govmomi's handler waits for
+	// it, whatever Logout's context says).
+	stopPing context.CancelFunc
 }
 
 // ErrInvalidServer is returned for server strings that are not a bare host
@@ -112,12 +134,41 @@ func Connect(ctx context.Context, cred Credentials) (*Session, error) {
 	if err != nil {
 		return nil, fmt.Errorf("connect to %s: %w", u.Host, redactURLError(err))
 	}
+	// Keep the session alive from login until logout. A failed ping (a
+	// network blip) is tried again next time; only a session vCenter no
+	// longer knows ends the keep-alive.
+	pings, stopPing := context.WithCancel(context.Background())
+	vc.RoundTripper = keepalive.NewHandlerSOAP(vc.RoundTripper, keepAliveEvery, func() error {
+		ctx, cancel := context.WithTimeout(pings, keepAliveTimeout)
+		defer cancel()
+		if _, err := methods.GetCurrentTime(ctx, sc); isNotAuthenticated(err) {
+			return err
+		}
+		return nil
+	})
 	c := &govmomi.Client{Client: vc, SessionManager: session.NewManager(vc)}
 	if err := c.Login(ctx, url.UserPassword(cred.Username, cred.Password)); err != nil {
+		stopPing()
 		c.CloseIdleConnections()
 		return nil, fmt.Errorf("log in to %s as %s: %w", u.Host, cred.Username, redactURLError(err))
 	}
-	return &Session{client: c, server: u.Host, username: cred.Username}, nil
+	return &Session{client: c, server: u.Host, username: cred.Username, stopPing: stopPing}, nil
+}
+
+// isNotAuthenticated reports whether err is vCenter saying it doesn't know
+// the session (any more).
+func isNotAuthenticated(err error) bool {
+	return err != nil && fault.Is(err, &types.NotAuthenticated{})
+}
+
+// sessionExpired marks err as edition.ErrSessionExpired when vCenter no
+// longer knows the session, so callers can tell the user to connect again
+// instead of showing a raw fault.
+func sessionExpired(err error) error {
+	if isNotAuthenticated(err) {
+		return fmt.Errorf("%w: %w", edition.ErrSessionExpired, err)
+	}
+	return err
 }
 
 // redactURLError strips any URL (which would carry the password in
@@ -136,7 +187,8 @@ func (s *Session) Server() string { return s.server }
 // Username is the account this session logged in as.
 func (s *Session) Username() string { return s.username }
 
-// Logout ends the vSphere session.
+// Logout ends the vSphere session, and its keep-alive.
 func (s *Session) Logout(ctx context.Context) error {
+	s.stopPing()
 	return s.client.Logout(ctx)
 }

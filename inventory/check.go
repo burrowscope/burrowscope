@@ -11,13 +11,17 @@ import (
 
 // Limits on a saved scan, well above real environments, so a crafted file
 // can't make report building (clusters × VMs) run for hours or exhaust
-// memory. MaxScanBytes is the largest scan file, as JSON.
+// memory. MaxScanBytes is the largest scan file, as JSON: room for a scan
+// at the object caps (about 700 MiB with objects the size of the demo's,
+// ~900 MiB at 4.4 KiB per VM with its files), twice over. Decoding keeps
+// what the caps allow plus the file's own text (strings cost what they
+// take in the file), and never buffers a value whole (see Decode).
 const (
-	MaxScanBytes = 256 << 20
+	MaxScanBytes = 2 << 30
 	MaxVMs       = 200_000
 	MaxHosts     = 20_000
 	MaxClusters  = 2_000
-	MaxOther     = 2_000_000 // pools, datastores, switches, port groups, licenses and files together
+	MaxOther     = 2_000_000 // pools, datastores, switches, port groups, licenses, files and unlisted datastores together
 	// MaxSources is how many vCenters a combined scan holds.
 	MaxSources = 10
 )
@@ -45,7 +49,7 @@ func (inv *Inventory) Check() error {
 	if inv.SchemaVersion != SchemaVersion {
 		return &VersionError{Got: inv.SchemaVersion}
 	}
-	other := len(inv.ResourcePools) + len(inv.Datastores) + len(inv.DVSwitches) + len(inv.DVPortGroups) + len(inv.Licenses) + len(inv.Files)
+	other := len(inv.ResourcePools) + len(inv.Datastores) + len(inv.DVSwitches) + len(inv.DVPortGroups) + len(inv.Licenses) + len(inv.Files) + len(inv.FilesUnlisted)
 	if len(inv.VMs) > MaxVMs || len(inv.Hosts) > MaxHosts || len(inv.Clusters) > MaxClusters || other > MaxOther || len(inv.Sources) > MaxSources {
 		return ErrTooLarge
 	}
@@ -107,6 +111,11 @@ func (inv *Inventory) checkOrigins() error {
 	}
 	for i := range inv.Files {
 		if !ok(inv.Files[i].Origin) {
+			return ErrBadSources
+		}
+	}
+	for i := range inv.FilesUnlisted {
+		if !ok(inv.FilesUnlisted[i].Origin) {
 			return ErrBadSources
 		}
 	}

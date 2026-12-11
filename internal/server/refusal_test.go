@@ -100,7 +100,16 @@ func TestConnectRefusedWhileScanning(t *testing.T) {
 // Saved scans are untrusted: malformed or oversized bodies are refused and
 // leave the loaded scan alone.
 func TestImportRefusesBadBodies(t *testing.T) {
+	if maxImportBody != inventory.MaxScanBytes {
+		t.Errorf("import limit %d, want inventory.MaxScanBytes", maxImportBody)
+	}
 	s := newTestServer(t)
+	// One value larger than any real one is refused while it is read.
+	huge := `{"schemaVersion":1,"source":{"server":"` + strings.Repeat("a", 17<<20) + `"}}`
+	wantError(t, do(t, s, req{method: http.MethodPost, path: "/api/import", body: huge}), http.StatusRequestEntityTooLarge, "larger than BurrowScope supports")
+
+	defer func(n int64) { maxImportBody = n }(maxImportBody)
+	maxImportBody = 1 << 20
 	for _, c := range []struct {
 		name, body string
 		code       int
@@ -109,7 +118,8 @@ func TestImportRefusesBadBodies(t *testing.T) {
 		{"not JSON", "{", http.StatusBadRequest, "invalid JSON"},
 		{"wrong type", `{"vms":"lots"}`, http.StatusBadRequest, "invalid JSON"},
 		{"no schema", `{}`, http.StatusBadRequest, ""},
-		{"too large", `{"x":"` + strings.Repeat("a", maxImportBody) + `"}`, http.StatusRequestEntityTooLarge, "too large"},
+		// Over the byte cap (lowered here to 1 MiB): ~12,000 small VMs.
+		{"too large", `{"schemaVersion":1,"vms":[` + strings.Repeat(`{"name":"`+strings.Repeat("v", 80)+`"},`, 12_000) + `{}]}`, http.StatusRequestEntityTooLarge, "too large"},
 		// Refused while decoding (inventory.Decode), before it takes gigabytes.
 		{"too many VMs", `{"schemaVersion":1,"vms":[{}` + strings.Repeat(`,{}`, 1_000_000) + `]}`, http.StatusRequestEntityTooLarge, "larger than BurrowScope supports"},
 	} {
