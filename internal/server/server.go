@@ -31,6 +31,7 @@ import (
 	"github.com/burrowscope/burrowscope/edition"
 	"github.com/burrowscope/burrowscope/export"
 	"github.com/burrowscope/burrowscope/internal/logbuf"
+	"github.com/burrowscope/burrowscope/internal/pins"
 	"github.com/burrowscope/burrowscope/internal/version"
 	"github.com/burrowscope/burrowscope/internal/vsphere"
 	"github.com/burrowscope/burrowscope/inventory"
@@ -96,6 +97,10 @@ type Config struct {
 	// Network, when set, is network mode: HTTPS, sign-in with a username
 	// and password, and these hosts. Port is not used then.
 	Network *edition.NetworkConfig
+	// Pins keeps the certificates the user trusted, per server. Nil: none
+	// are kept, and an untrusted certificate is confirmed at every connect
+	// (network mode, where one user's trust must not apply to another's).
+	Pins *pins.Store
 }
 
 // Server holds the current scan. At most one scan is loaded at a time.
@@ -149,6 +154,13 @@ type Server struct {
 	allowed     map[string]bool
 	allowedList []string
 	imports     chan struct{} // maxImports slots
+
+	pins *pins.Store // nil: pins are not kept (see Config.Pins)
+	// offered is the fingerprint of the untrusted certificate last shown
+	// for a server (by offerKey), so the user's "Trust and connect" can be
+	// told from a fingerprint the browser merely sent (see pinFor).
+	offerMu sync.Mutex
+	offered map[string]string
 }
 
 // New returns a server for the given config.
@@ -158,7 +170,7 @@ func New(cfg Config) *Server {
 		now = time.Now
 	}
 	s := &Server{auth: newAuth(cfg.Token, now(), cfg.OnTokenRotated, cfg.OnBootExpired), static: cfg.Static, log: cfg.Log, now: now, hosts: map[string]bool{}, origins: map[string]bool{},
-		imports: make(chan struct{}, maxImports)}
+		imports: make(chan struct{}, maxImports), pins: cfg.Pins, offered: map[string]string{}}
 	s.life, s.endLife = context.WithCancel(context.Background())
 	s.logs, s.onQuit, s.edition = cfg.Logs, cfg.OnQuit, cfg.Edition
 	s.lastSeen.Store(now().UnixNano())
@@ -477,7 +489,8 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "username is required")
 		return
 	}
-	if _, err := vsphere.ParseFingerprint(req.Fingerprint); err != nil {
+	confirmed, err := vsphere.ParseFingerprint(req.Fingerprint)
+	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -485,11 +498,72 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		s.writeConnectError(w, err)
 		return
 	}
+	key, err := serverKey(req.Server)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, vsphere.ErrInvalidServer.Error())
+		return
+	}
+	offer := offerKey(signedIn(r), key)
+	pin := s.pinFor(offer, key, confirmed)
 	s.collect(w, r, strings.TrimSpace(req.Server), func(ctx context.Context) (*vsphere.Session, error) {
-		return vsphere.Connect(ctx, vsphere.Credentials{
-			Server: req.Server, Username: strings.TrimSpace(req.Username), Password: req.Password, Fingerprint: req.Fingerprint,
+		sess, err := vsphere.Connect(ctx, vsphere.Credentials{
+			Server: req.Server, Username: strings.TrimSpace(req.Username), Password: req.Password, Fingerprint: pin,
 		})
+		if cert := (*vsphere.UntrustedCertError)(nil); errors.As(err, &cert) {
+			s.offer(offer, cert.Fingerprint)
+		}
+		return sess, err
 	}, false)
+}
+
+// maxOffers bounds the certificates remembered as shown; past it they are
+// forgotten, and the user is asked again.
+const maxOffers = 256
+
+// offerKey names a server for one user (none in local mode), so in network
+// mode one user can't confirm a certificate shown to another.
+func offerKey(user, server string) string { return user + "\x00" + server }
+
+// offer records the certificate an untrusted-certificate answer shows.
+func (s *Server) offer(key, fp string) {
+	s.offerMu.Lock()
+	defer s.offerMu.Unlock()
+	if len(s.offered) >= maxOffers {
+		clear(s.offered)
+	}
+	s.offered[key] = fp
+}
+
+// pinFor is the pin a connect uses. A fingerprint from the browser counts
+// only as the user's answer to the certificate this server last showed
+// them for that server ("Trust and connect"): then it is used, and saved
+// when pins are kept. Otherwise it is ignored, so a page that planted one
+// (e.g. in the browser's storage) can't make BurrowScope trust a
+// certificate; the saved pin, if any, is used instead.
+func (s *Server) pinFor(offer, key, confirmed string) string {
+	if confirmed != "" {
+		s.offerMu.Lock()
+		shown := s.offered[offer]
+		delete(s.offered, offer) // one answer per showing
+		s.offerMu.Unlock()
+		if shown == confirmed {
+			if s.pins != nil {
+				if err := s.pins.Set(key, confirmed); err != nil {
+					s.log.Warn("could not save the trusted certificate; it is used for this connection only", "server", key, "err", err)
+				}
+			}
+			return confirmed
+		}
+		s.log.Warn("ignoring a certificate fingerprint that was not just confirmed", "server", key)
+	}
+	if s.pins == nil {
+		return ""
+	}
+	pin, err := s.pins.Get(key)
+	if err != nil {
+		s.log.Warn("could not read trusted certificates", "err", err)
+	}
+	return pin
 }
 
 func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {

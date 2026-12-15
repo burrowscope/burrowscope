@@ -58,7 +58,9 @@ To use another port, change both sides and the address:
   own interfaces, the whole LAN included.
 - vCenters with a publicly trusted certificate verify against the bundled
   CA certificates. A self-signed certificate is checked and pinned in the
-  app, as on the desktop. Pins and Recent are kept in your browser.
+  app, as on the desktop. Recent is kept in your browser; a trusted
+  certificate is kept in memory until the container stops, so you confirm
+  it again after a restart.
 - Saved scans and exports download through your browser, so nothing needs
   a volume.
 - Anyone who can run `docker logs` can read the private link. On most

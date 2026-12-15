@@ -5,12 +5,14 @@ package server
 
 import (
 	"compress/gzip"
+	"context"
 	"crypto/tls"
 	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -19,6 +21,7 @@ import (
 
 	"github.com/vmware/govmomi/simulator"
 
+	"github.com/burrowscope/burrowscope/internal/pins"
 	"github.com/burrowscope/burrowscope/internal/vsphere"
 	"github.com/burrowscope/burrowscope/inventory"
 )
@@ -38,6 +41,22 @@ func newTestServer(t *testing.T) *Server {
 		Log:    slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Now:    func() time.Time { return time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC) },
 	})
+}
+
+// shown records the certificate in a connect body as the one the server
+// last showed as untrusted for its server, as if the user had seen the
+// trust panel: the body's fingerprint then counts as their confirmation.
+func shown(t *testing.T, s *Server, body string) {
+	t.Helper()
+	var c connectRequest
+	if err := json.Unmarshal([]byte(body), &c); err != nil {
+		t.Fatal(err)
+	}
+	key, err := serverKey(c.Server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.offer(offerKey("", key), c.Fingerprint)
 }
 
 type req struct {
@@ -317,9 +336,14 @@ func TestConnectToSimulator(t *testing.T) {
 	if w := do(t, s, req{path: "/api/state"}); strings.Contains(w.Body.String(), `"loaded":true`) {
 		t.Errorf("scan came back after disconnect: %s", w.Body.String())
 	}
+	// This server keeps no pins (as in network mode): the certificate is
+	// shown again, and the fingerprint counts only once confirmed again.
 	body = `{"server":"` + vc.URL.Host + `","username":"user","password":"pass","fingerprint":"` + refused.Certificate.Fingerprint + `"}`
+	if w := do(t, s, req{method: http.MethodPost, path: "/api/connect", body: body}); w.Code != http.StatusBadGateway || !strings.Contains(w.Body.String(), `"certificate"`) {
+		t.Fatalf("reconnect without a store: %d %s", w.Code, w.Body.String())
+	}
 	if w := do(t, s, req{method: http.MethodPost, path: "/api/connect", body: body}); w.Code != http.StatusOK {
-		t.Fatalf("reconnect: %d %s", w.Code, w.Body.String())
+		t.Fatalf("reconnect, confirmed: %d %s", w.Code, w.Body.String())
 	}
 
 	// A malformed fingerprint never reaches the network.
@@ -587,5 +611,104 @@ func TestScanDataIsGzipped(t *testing.T) {
 	w := do(t, s, req{method: http.MethodPost, path: "/api/session", body: `{"boot":"` + s.BootCode() + `"}`, noAuth: true, headers: gz})
 	if w.Code != http.StatusOK || w.Header().Get("Content-Encoding") != "" || !strings.Contains(w.Body.String(), s.Token()) {
 		t.Errorf("session: %d, Content-Encoding %q", w.Code, w.Header().Get("Content-Encoding"))
+	}
+}
+
+// A certificate fingerprint sent with a connect counts only as the user's
+// answer to the untrusted certificate the server just showed them. One the
+// browser merely sends (a page could have planted it in its storage) is
+// ignored. A confirmed one is saved, and later connects use it unasked.
+func TestPinsAreConfirmedThenSaved(t *testing.T) {
+	model := simulator.VPX()
+	defer model.Remove()
+	if err := model.Create(); err != nil {
+		t.Fatal(err)
+	}
+	model.Service.TLS = new(tls.Config)
+	vc := model.Service.NewServer()
+	defer vc.Close()
+	fp := vsphere.Fingerprint(vc.Certificate())
+	other := strings.Repeat("AB:", 31) + "AB"
+	key, err := serverKey(vc.URL.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	path := filepath.Join(t.TempDir(), "burrowscope", "pins.json")
+	store := pins.Open(path, func(fp string) bool { p, err := vsphere.ParseFingerprint(fp); return err == nil && p == fp && p != "" })
+	s := New(Config{
+		Port: testPort, Token: testToken, Static: fstest.MapFS{}, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Pins: store,
+	})
+	t.Cleanup(func() { s.Shutdown(context.Background()) })
+	connect := func(fingerprint string) *httptest.ResponseRecorder {
+		body := `{"server":"` + vc.URL.Host + `","username":"user","password":"pass","fingerprint":"` + fingerprint + `"}`
+		return do(t, s, req{method: http.MethodPost, path: "/api/connect", body: body})
+	}
+	untrusted := func(w *httptest.ResponseRecorder, changed bool) {
+		t.Helper()
+		var r untrustedCertResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &r); w.Code != http.StatusBadGateway || err != nil || r.Certificate.Fingerprint != fp || r.Certificate.Changed != changed {
+			t.Fatalf("want the untrusted certificate (changed %v): %d %s", changed, w.Code, w.Body.String())
+		}
+	}
+	saved := func() string {
+		t.Helper()
+		got, err := store.Get(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+
+	// The right fingerprint, never shown to the user: not trusted, not saved.
+	untrusted(connect(fp), false)
+	if saved() != "" {
+		t.Fatal("an unconfirmed fingerprint was saved")
+	}
+	// Now it was shown: the same fingerprint is the user's confirmation.
+	if w := connect(fp); w.Code != http.StatusOK {
+		t.Fatalf("confirmed: %d %s", w.Code, w.Body.String())
+	}
+	if saved() != fp {
+		t.Fatalf("saved pin %q, want %q", saved(), fp)
+	}
+	waitNotPending(t, s)
+	do(t, s, req{method: http.MethodPost, path: "/api/disconnect"})
+
+	// Later connects use the saved pin with no fingerprint sent, and one
+	// sent that wasn't confirmed changes nothing.
+	if w := connect(""); w.Code != http.StatusOK {
+		t.Fatalf("with the saved pin: %d %s", w.Code, w.Body.String())
+	}
+	waitNotPending(t, s)
+	do(t, s, req{method: http.MethodPost, path: "/api/disconnect"})
+	if w := connect(other); w.Code != http.StatusOK || saved() != fp {
+		t.Fatalf("an unconfirmed other fingerprint: %d %s, saved %q", w.Code, w.Body.String(), saved())
+	}
+	waitNotPending(t, s)
+	do(t, s, req{method: http.MethodPost, path: "/api/disconnect"})
+
+	// A different saved pin: the certificate is shown as changed.
+	if err := store.Set(key, other); err != nil {
+		t.Fatal(err)
+	}
+	untrusted(connect(""), true)
+}
+
+// In network mode a certificate shown to one user can't be confirmed by
+// another: each confirms what they were shown.
+func TestConfirmationIsPerUser(t *testing.T) {
+	s := newTestServer(t)
+	fp := strings.Repeat("AB:", 31) + "AB"
+	s.offer(offerKey("alice", "vc:443"), fp)
+	if pin := s.pinFor(offerKey("bob", "vc:443"), "vc:443", fp); pin != "" {
+		t.Errorf("bob used alice's confirmation: %q", pin)
+	}
+	if pin := s.pinFor(offerKey("alice", "vc:443"), "vc:443", fp); pin != fp {
+		t.Errorf("alice's own confirmation: %q", pin)
+	}
+	// One answer per showing.
+	if pin := s.pinFor(offerKey("alice", "vc:443"), "vc:443", fp); pin != "" {
+		t.Errorf("a confirmation used twice: %q", pin)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -362,5 +363,33 @@ func TestXLSXNotesOnAViewWithoutColumns(t *testing.T) {
 	got := sheetXML(t, report.View{ID: "x", Label: "X", Partial: "Incomplete."})
 	if !strings.Contains(got, "Incomplete.") {
 		t.Errorf("no note: %s", got)
+	}
+}
+
+// A date is written as the day it is in its own zone, the day the app
+// shows, not the UTC day: 20:00 in New York on 14 December is already the
+// 15th in UTC.
+func TestXLSXDateIsTheDayInItsOwnZone(t *testing.T) {
+	ny := time.FixedZone("EST", -5*3600)
+	at := time.Date(2026, 12, 14, 20, 0, 0, 0, ny)
+	_, off := at.Zone()
+	v := report.View{Columns: []string{"Scan"}, Rows: []report.Row{{Cells: []report.Cell{
+		{Text: report.FormatTime(at), Num: f(float64(at.Unix())), Unit: report.UnitDate, Offset: int32(off)},
+	}}}}
+	var buf bytes.Buffer
+	if err := worksheet(&buf, v); err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`<c r="A2" s="5"><v>([0-9.]+)</v>`).FindStringSubmatch(buf.String())
+	if m == nil {
+		t.Fatalf("no date cell in %s", buf.String())
+	}
+	serial, err := strconv.ParseFloat(m[1], 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Excel day 0 is 1899-12-30; 46370 is 2026-12-14.
+	if day := math.Floor(serial); day != 46370 {
+		t.Errorf("Excel serial %v is day %v, want 46370 (2026-12-14)", serial, day)
 	}
 }

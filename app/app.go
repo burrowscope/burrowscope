@@ -25,6 +25,7 @@ import (
 	"github.com/burrowscope/burrowscope/edition"
 	"github.com/burrowscope/burrowscope/internal/browser"
 	"github.com/burrowscope/burrowscope/internal/logbuf"
+	"github.com/burrowscope/burrowscope/internal/pins"
 	"github.com/burrowscope/burrowscope/internal/server"
 	"github.com/burrowscope/burrowscope/internal/version"
 	"github.com/burrowscope/burrowscope/internal/vsphere"
@@ -175,6 +176,7 @@ func run(ctx context.Context, ed edition.Edition, args []string, stdout, stderr 
 		Logs:    logs,
 		OnQuit:  quit,
 		Edition: ed,
+		Pins:    openPins(opts.container, log),
 	}
 	if !hasConsole {
 		// No terminal to read the link from: show it instead of leaving the
@@ -216,6 +218,26 @@ func run(ctx context.Context, ed edition.Edition, args []string, stdout, stderr 
 	}
 
 	return waitAndShutdown(ctx, app, httpSrv, serveErr, stdout)
+}
+
+// openPins is where the certificates the user trusted are kept: a private
+// file in the user's config folder, or memory (for this run only) in a
+// container, whose file system is read-only, or when there is no config
+// folder.
+func openPins(container bool, log *slog.Logger) *pins.Store {
+	wellFormed := func(fp string) bool {
+		p, err := vsphere.ParseFingerprint(fp)
+		return err == nil && p != "" && p == fp
+	}
+	if container {
+		return pins.Open("", wellFormed)
+	}
+	path, err := pins.DefaultPath()
+	if err != nil {
+		log.Warn("no config folder: trusted certificates are kept until BurrowScope quits", "err", err)
+		return pins.Open("", wellFormed)
+	}
+	return pins.Open(path, wellFormed)
 }
 
 // Run runs BurrowScope as the given edition with args until ctx ends, as

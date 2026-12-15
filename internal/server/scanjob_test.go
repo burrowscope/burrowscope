@@ -80,6 +80,7 @@ func loadedLive(t *testing.T, w *httptest.ResponseRecorder) bool {
 func TestScanOutlivesItsRequest(t *testing.T) {
 	body := slowSim(t)
 	s := newTestServer(t)
+	shown(t, s, body)
 	t.Cleanup(func() { s.Shutdown(context.Background()) })
 	ctx, cancel := context.WithCancel(context.Background())
 	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "http://"+testHost+"/api/connect", strings.NewReader(body))
@@ -106,6 +107,7 @@ func TestSlowScanIsFollowed(t *testing.T) {
 	shortScanWait(t, 50*time.Millisecond)
 	body := slowSim(t)
 	s := newTestServer(t)
+	shown(t, s, body)
 	t.Cleanup(func() { s.Shutdown(context.Background()) })
 	if w := do(t, s, req{path: "/api/scan?id=1"}); w.Code != http.StatusNotFound {
 		t.Errorf("before any scan: %d", w.Code)
@@ -168,6 +170,7 @@ func TestScanCanBeCancelled(t *testing.T) {
 	shortScanWait(t, 50*time.Millisecond)
 	body := slowSim(t)
 	s := newTestServer(t)
+	shown(t, s, body)
 	sc := started(t, do(t, s, req{method: http.MethodPost, path: "/api/connect", body: body}))
 	wantError(t, do(t, s, req{method: http.MethodPost, path: "/api/scan/cancel?id=0"}), http.StatusConflict, "no scan is running")
 	// Without an id (the page has none before the first 202): the running scan.
@@ -200,6 +203,7 @@ func TestShutdownStopsARunningScan(t *testing.T) {
 	shortScanWait(t, 50*time.Millisecond)
 	body := slowSim(t)
 	s := newTestServer(t)
+	shown(t, s, body)
 	started(t, do(t, s, req{method: http.MethodPost, path: "/api/connect", body: body}))
 	s.Shutdown(context.Background())
 	if !s.job.finished() || s.busy.Load() {

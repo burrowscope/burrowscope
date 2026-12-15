@@ -14,6 +14,7 @@ what it defends against and how.
 | Hostile saved scans | Someone sends you a crafted `.json` scan |
 | Credential exposure | The password ends up in a log, error message, URL or browser storage |
 | Network attackers | Interception between BurrowScope and vCenter |
+| Pages once served on BurrowScope's port | While BurrowScope isn't running, another program (or user) serves a page at `http://127.0.0.1:7600` and writes to that origin's `localStorage`, e.g. a certificate pin for its own fake vCenter |
 
 ## Controls
 
@@ -275,7 +276,8 @@ is accepted. XLSX is already a zip and isn't compressed again.
 - The image is `scratch` plus the binary and CA certificates: no shell, no
   package manager. It runs as UID 65532. The documented run uses
   `--read-only`, `--cap-drop ALL`, `--security-opt no-new-privileges`, a
-  PID limit and a memory limit. BurrowScope writes nothing to disk, so the
+  PID limit and a memory limit. In a container BurrowScope writes nothing
+  to disk (trusted certificates are kept in memory for the run), so the
   read-only root needs no exceptions.
 - The token is printed to the container's log. Anyone who can read
   `docker logs` (usually anyone in the `docker` group, who is root-equivalent
@@ -328,8 +330,36 @@ is accepted. XLSX is already a zip and isn't compressed again.
   - The fingerprint the user is shown comes from that same handshake.
 - A pinned certificate that no longer matches is reported as *changed*,
   with an interception warning. Subject and issuer come from the server
-  and are rendered as text. Pins live in the browser's Recent list in
-  `localStorage`; they are not secret.
+  and are rendered as text.
+- **Pins are kept by BurrowScope, on disk, not by the browser.** The
+  file is `burrowscope/pins.json` in the user's config folder
+  (`os.UserConfigDir`: `~/.config` on Linux, `~/Library/Application
+  Support` on macOS, `%AppData%` on Windows): folder 0700, file 0600,
+  written to a temporary file and renamed over the old one. It is read at
+  every connect, at most 1 MB and 1,000 servers, keyed by host (lower
+  case) and port. A corrupt or oversized file is ignored (and logged) and
+  replaced at the next pin. Delete the file to forget the pins (or remove
+  one server's entry, keeping the JSON valid); it takes effect at the next
+  connect. Pins are not secret,
+  but they decide which certificate gets the password.
+  - **Why not the browser:** `localStorage` belongs to the origin
+    `http://127.0.0.1:<port>`, not to BurrowScope. Any page ever served on
+    that port, by a program squatting it while BurrowScope wasn't running,
+    could plant a pin for its own server there, and the connect form would
+    then send the password to that server's certificate without a prompt.
+    Older versions kept pins there; such entries are ignored.
+  - **A fingerprint from the browser is only a confirmation.** The server
+    remembers (in memory) the untrusted certificate it last showed for a
+    server, and accepts a fingerprint in `POST /api/connect` only when it
+    matches that certificate, once: that is the user's *Trust and
+    connect*. Then it is saved. Any other fingerprint is ignored (and
+    logged), and the saved pin, if any, is used.
+  - **Network mode keeps no pins.** Each connect to an untrusted
+    certificate shows it and needs the user's confirmation, and what one
+    signed-in user was shown can't be confirmed by another. One user's
+    trust never applies to someone else's connect.
+  - In a container (`-container`), whose file system is read-only, pins
+    are kept in memory until it stops.
 - Pinning needs a direct connection. With `HTTPS_PROXY` set, Go does the
   vCenter handshake through the proxy without BurrowScope's dialer. That
   fails closed: an untrusted certificate is refused and can't be pinned.

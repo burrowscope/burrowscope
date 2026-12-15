@@ -286,11 +286,13 @@ function watchPending() {
       if (!shell) return;
       state.overview = overview;
       state.views = views;
-      for (const id of was) state.cache.delete(id);
-      cacheGen++;
+      // Not only the listed views change: Health gains orphan findings.
+      clearCache();
       shell.pending?.remove();
       const route = state.route;
-      if (route.name === 'overview' || was.includes(route.id)) onRoute();
+      // Redraw what's on screen if the files changed it: the files views,
+      // and Health, which gains the orphan findings (report/build.go).
+      if (route.name === 'overview' || was.includes(route.id) || route.id === 'health') onRoute();
       else renderNav();
       const failed = was.some((id) => !views.find((v) => v.id === id)?.collected);
       const partial = was.some((id) => views.find((v) => v.id === id)?.partial);
@@ -655,19 +657,22 @@ function renderLocked(reason) {
     footer());
 }
 
+// Recent keeps server and username only. Trusted certificates are kept by
+// BurrowScope itself, not here: anything this origin's storage holds may
+// have been planted by another page once served on the same port. A
+// fingerprint stored by older versions is dropped.
 function recent() {
   try {
     const list = JSON.parse(localStorage.getItem(RECENT_KEY) || '[]');
     return Array.isArray(list) ? list.filter((r) => typeof r?.server === 'string' && typeof r?.username === 'string').slice(0, 5)
-      .map((r) => ({ server: r.server, username: r.username, fingerprint: FINGERPRINT_RE.test(r.fingerprint) ? r.fingerprint : undefined })) : [];
+      .map((r) => ({ server: r.server, username: r.username })) : [];
   } catch {
     return [];
   }
 }
 
-// fingerprint: the certificate the user pinned for this server, if any.
-function remember(server, username, fingerprint) {
-  const list = [{ server, username, fingerprint }, ...recent().filter((r) => r.server !== server)].slice(0, 5);
+function remember(server, username) {
+  const list = [{ server, username }, ...recent().filter((r) => r.server !== server)].slice(0, 5);
   try { localStorage.setItem(RECENT_KEY, JSON.stringify(list)); } catch { /* ignore */ }
 }
 
@@ -691,9 +696,7 @@ function renderConnect() {
 
   function onSubmit(e) {
     e.preventDefault();
-    const s = server.value.trim();
-    const fingerprint = recent().find((r) => r.server === s)?.fingerprint;
-    connect({ server: s, username: username.value.trim(), password: password.value, fingerprint });
+    connect({ server: server.value.trim(), username: username.value.trim(), password: password.value });
   }
 
   async function connect(creds) {
@@ -702,7 +705,7 @@ function renderConnect() {
     try {
       await busy('Connecting to ' + creds.server + ' and scanning. Large environments can take a few minutes…', () => api.connect(creds), cancelScan);
       password.value = '';
-      remember(creds.server, creds.username, creds.fingerprint);
+      remember(creds.server, creds.username);
       state.info = await api.state();
       await openReport();
     } catch (err) {
@@ -726,7 +729,7 @@ function renderConnect() {
         row('Subject', cert.subject), row('Issuer', cert.issuer),
         row('Expires', cert.expired ? pill(cert.notAfter + ' (expired)', 'warn') : cert.notAfter)),
       h('p', { class: 'muted small' }, 'Compare the fingerprint with the one your vCenter shows. Trusting pins this exact certificate for ' +
-        creds.server + '. It is remembered under Recent, and any other certificate is refused.'),
+        creds.server + (state.info?.network ? ', for this connection only.' : '. BurrowScope remembers it on this computer, and any other certificate is refused.')),
       h('div', { class: 'actions' },
         // A changed certificate may be an interception: no primary button, and Cancel gets focus.
         h('button', { type: 'button', class: cert.changed ? 'btn' : 'btn btn-primary', onclick: () => { close(); connect({ ...creds, fingerprint: cert.fingerprint }); } },

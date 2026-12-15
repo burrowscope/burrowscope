@@ -158,6 +158,7 @@ func TestCombineRescanAndClose(t *testing.T) {
 
 	// Refresh needs a live loaded scan, and then rescans the extension too.
 	body := cred + `,"fingerprint":"` + fp + `"}`
+	shown(t, s, body)
 	if w := do(t, s, req{method: http.MethodPost, path: "/api/connect", body: body}); w.Code != http.StatusOK {
 		t.Fatalf("connect: %d %s", w.Code, w.Body.String())
 	}

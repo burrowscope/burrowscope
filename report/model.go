@@ -35,7 +35,7 @@ const (
 	UnitPercent      // 0–100
 	UnitRatio        // x : 1
 	UnitDays         // whole days
-	UnitDate         // Unix seconds
+	UnitDate         // Unix seconds; Cell.Offset is the zone it is shown in
 )
 
 // Cell is one table cell.
@@ -46,6 +46,10 @@ type Cell struct {
 	Num *float64 `json:"n,omitempty"`
 	// Unit is what Num measures; exports use it, the UI does not need it.
 	Unit Unit `json:"-"`
+	// Offset is, for UnitDate, the offset east of UTC in seconds of the
+	// zone the text shows the date in, so an export writes that day and
+	// not the UTC one. Zero is UTC.
+	Offset int32 `json:"-"`
 }
 
 // Field is one label/value pair in a detail section.

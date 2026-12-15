@@ -62,7 +62,10 @@ func dateCell(t time.Time) Cell {
 	if t.IsZero() {
 		return txt("")
 	}
-	return measure(t.Format("2006-01-02"), float64(t.Unix()), UnitDate)
+	c := measure(t.Format("2006-01-02"), float64(t.Unix()), UnitDate)
+	_, off := t.Zone()
+	c.Offset = int32(off) // #nosec G115 -- zone offsets are under a day
+	return c
 }
 
 func fmtBytes(b int64) string {

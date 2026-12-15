@@ -9,7 +9,9 @@
 
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { X509Certificate } from 'node:crypto';
+import { createServer as createTLSServer } from 'node:tls';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -46,7 +48,8 @@ before(async () => {
     chmodSync(p, 0o700);
   }
 
-  server = spawn(binary, ['-addr', '127.0.0.1:0'], { env: { ...process.env, PATH: tmp + ':' + process.env.PATH } });
+  // Trusted certificates are saved in the config folder: a private one.
+  server = spawn(binary, ['-addr', '127.0.0.1:0'], { env: { ...process.env, PATH: tmp + ':' + process.env.PATH, XDG_CONFIG_HOME: join(tmp, 'config') } });
   server.stdout.on('data', (d) => { stdout += d; });
   server.stderr.on('data', (d) => { stdout += d; });
 
@@ -167,6 +170,67 @@ test('an untrusted certificate is shown for checking, then pinned', async () => 
       const at = consoleErrors.findIndex((m) => m.includes('status of 502'));
       if (at >= 0) consoleErrors.splice(at, 1);
     }
+  }
+});
+
+// Another page once served on this origin (a program squatting the port
+// while BurrowScope wasn't running) can write to its localStorage. A
+// certificate pin planted there must not be sent or used: the user still
+// gets the trust panel, and only their confirmation is saved, by
+// BurrowScope, on disk.
+test('a certificate pin planted in localStorage is not used; a confirmed one is saved', async () => {
+  const key = join(tmp, 'vc-key.pem'), crt = join(tmp, 'vc-cert.pem');
+  const gen = spawnSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes',
+    '-keyout', key, '-out', crt, '-days', '2', '-subj', '/CN=fake-vcenter', '-addext', 'subjectAltName=IP:127.0.0.1']);
+  assert.equal(gen.status, 0, String(gen.stderr));
+  const fp = new X509Certificate(readFileSync(crt)).fingerprint256;
+  // A TLS server with that untrusted certificate that answers nothing useful.
+  const vc = createTLSServer({ key: readFileSync(key), cert: readFileSync(crt) }, (sock) => {
+    sock.on('error', () => {});
+    sock.end('HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
+  });
+  await new Promise((r) => vc.listen(0, '127.0.0.1', r));
+  const addr = '127.0.0.1:' + vc.address().port;
+  const sent = [];
+  await page.route('**/api/connect', (route) => { sent.push(route.request().postDataJSON()); return route.continue(); });
+  const submit = async () => {
+    const answered = page.waitForResponse('**/api/connect');
+    await page.click('text=Connect and scan');
+    return answered;
+  };
+  try {
+    await page.evaluate(([server, fingerprint]) => localStorage.setItem('burrowscope.recent',
+      JSON.stringify([{ server, username: 'administrator@vsphere.local', fingerprint }])), [addr, fp]);
+    await page.reload();
+    await page.waitForSelector('text=Connect to vCenter or ESXi');
+    assert.equal(await page.inputValue('#f-server'), addr, 'Recent still fills in the server');
+    await page.fill('#f-pass', 'secret');
+    await submit();
+    await page.waitForSelector('.trust');
+    assert.equal(sent[0].fingerprint, undefined, 'the planted pin was sent');
+    assert.ok((await page.textContent('.trust')).includes(fp));
+
+    // The user's confirmation is saved on disk, privately.
+    await page.click('text=Trust and connect');
+    await page.waitForSelector('.toast');
+    assert.equal(sent[1].fingerprint, fp);
+    assert.equal(await page.locator('.trust').count(), 0, 'no trust panel after confirming');
+    const file = join(tmp, 'config', 'burrowscope', 'pins.json');
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).pins[addr], fp);
+
+    // The next connect uses it without asking, and the browser sends none.
+    await page.click('.toast .icon-btn');
+    await page.fill('#f-pass', 'secret');
+    await submit();
+    await page.waitForSelector('.toast');
+    assert.equal(sent[2].fingerprint, undefined);
+    assert.equal(await page.locator('.trust').count(), 0, 'the saved pin was not used');
+    await page.click('.toast .icon-btn');
+  } finally {
+    await page.unroute('**/api/connect');
+    await page.evaluate(() => localStorage.removeItem('burrowscope.recent'));
+    vc.close();
+    while (consoleErrors.some((e) => /status of 502/.test(e))) expectConsole(/status of 502/);
   }
 });
 
@@ -332,6 +396,47 @@ test('datastore files listed in the background: indicator, then a notice', async
     assert.equal(await page.locator('.pending-chip').count(), 0, 'indicator removed');
   } finally {
     await page.unroute('**/api/state');
+  }
+});
+
+// Listing datastore files changes more than the files views: Health gains
+// orphan findings, so a Health view shown before must not come from cache.
+test('once datastore files are in, a view shown before (Health) is fetched again', async () => {
+  let pending = true, healthFetches = 0;
+  await page.route('**/api/state', async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    if (pending) body.pending = ['files', 'orphans'];
+    await route.fulfill({ response: res, json: body });
+  });
+  await page.route('**/api/views/health', (route) => { healthFetches++; return route.continue(); });
+  try {
+    await page.reload();
+    await page.waitForSelector('.pending-chip');
+    await page.goto(origin + '/#/view/health');
+    await page.waitForSelector('table.grid tbody tr.row');
+    assert.equal(healthFetches, 1);
+    await page.goto(origin + '/#/overview');
+    await page.waitForSelector('text=Needs attention');
+    pending = false;
+    await page.waitForSelector('text=Datastore files are ready', { timeout: 10000 });
+    await page.goto(origin + '/#/view/health');
+    await page.waitForSelector('table.grid tbody tr.row');
+    await waitFor(() => healthFetches === 2, 'Health fetched again', 3000);
+
+    // Health on screen while the files come in: redrawn there and then.
+    pending = true;
+    await page.reload();
+    await page.waitForSelector('.pending-chip');
+    await page.goto(origin + '/#/view/health');
+    await page.waitForSelector('table.grid tbody tr.row');
+    const before = healthFetches;
+    pending = false;
+    await page.waitForSelector('text=Datastore files are ready', { timeout: 10000 });
+    await waitFor(() => healthFetches === before + 1, 'Health on screen fetched again', 3000);
+  } finally {
+    await page.unroute('**/api/state');
+    await page.unroute('**/api/views/health');
   }
 });
 

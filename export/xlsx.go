@@ -156,7 +156,7 @@ func workbookRels(w io.Writer, sheets int) error {
 // numeric describes how one unit is written: converted value, style, and
 // the suffix added to the column header.
 type numeric struct {
-	convert func(float64) float64
+	convert func(report.Cell) float64
 	style   int
 	suffix  string
 }
@@ -164,15 +164,16 @@ type numeric struct {
 const excelEpochDays = 25569 // days from 1899-12-30 (Excel day 0) to 1970-01-01
 
 var units = map[report.Unit]numeric{
-	report.UnitCount:   {func(v float64) float64 { return v }, styleInteger, ""},
-	report.UnitBytes:   {func(v float64) float64 { return v / (1 << 30) }, styleDecimal, " (GiB)"},
-	report.UnitMB:      {func(v float64) float64 { return v / (1 << 10) }, styleDecimal, " (GiB)"},
-	report.UnitMHz:     {func(v float64) float64 { return v }, styleInteger, " (MHz)"},
-	report.UnitMbps:    {func(v float64) float64 { return v }, styleInteger, " (Mb/s)"},
-	report.UnitPercent: {func(v float64) float64 { return v / 100 }, stylePercent, ""},
-	report.UnitRatio:   {func(v float64) float64 { return v }, styleRatio, ""},
-	report.UnitDays:    {func(v float64) float64 { return v }, styleInteger, " (days)"},
-	report.UnitDate:    {func(v float64) float64 { return v/86400 + excelEpochDays }, styleDate, ""},
+	report.UnitCount:   {func(c report.Cell) float64 { return *c.Num }, styleInteger, ""},
+	report.UnitBytes:   {func(c report.Cell) float64 { return *c.Num / (1 << 30) }, styleDecimal, " (GiB)"},
+	report.UnitMB:      {func(c report.Cell) float64 { return *c.Num / (1 << 10) }, styleDecimal, " (GiB)"},
+	report.UnitMHz:     {func(c report.Cell) float64 { return *c.Num }, styleInteger, " (MHz)"},
+	report.UnitMbps:    {func(c report.Cell) float64 { return *c.Num }, styleInteger, " (Mb/s)"},
+	report.UnitPercent: {func(c report.Cell) float64 { return *c.Num / 100 }, stylePercent, ""},
+	report.UnitRatio:   {func(c report.Cell) float64 { return *c.Num }, styleRatio, ""},
+	report.UnitDays:    {func(c report.Cell) float64 { return *c.Num }, styleInteger, " (days)"},
+	// Excel dates have no zone: write the wall-clock time in the cell's own zone.
+	report.UnitDate: {func(c report.Cell) float64 { return (*c.Num+float64(c.Offset))/86400 + excelEpochDays }, styleDate, ""},
 }
 
 // columnUnits picks each column's unit: the one unit its numeric cells
@@ -242,7 +243,7 @@ func worksheet(w io.Writer, v report.View) error {
 				u = colUnits[i]
 			}
 			if spec, ok := units[u]; ok && c.Num != nil && c.Unit == u {
-				if val := spec.convert(*c.Num); !math.IsNaN(val) && !math.IsInf(val, 0) {
+				if val := spec.convert(c); !math.IsNaN(val) && !math.IsInf(val, 0) {
 					fmt.Fprintf(&b, `<c r="%s" s="%d"><v>%s</v></c>`, cellRef(i, n), spec.style, strconv.FormatFloat(val, 'f', -1, 64))
 					continue
 				}

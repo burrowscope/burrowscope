@@ -65,8 +65,12 @@ Enter the **server** (`vcsa01.example.com` or `vcsa01.example.com:443` — no
     connect**. To get the real one, look at the vCenter appliance's
     certificate in its management UI, or run this on the vCenter shell:
     `openssl x509 -in /etc/vmware-vpx/ssl/rui.crt -noout -fingerprint -sha256`.
-  - Trusting pins that exact certificate for that server. It's remembered
-    with the server under **Recent**.
+  - Trusting pins that exact certificate for that server. BurrowScope
+    remembers it on this computer, in `burrowscope/pins.json` in your
+    config folder (`~/.config` on Linux, `~/Library/Application Support`
+    on macOS, `%AppData%` on Windows). Delete that file to forget the
+    certificates you trusted. A BurrowScope server in network mode keeps
+    none: it asks at every connect.
   - If the server later presents a different certificate, you get a
     **The certificate has changed** warning. That's expected after a
     certificate renewal. Otherwise, someone may be intercepting the

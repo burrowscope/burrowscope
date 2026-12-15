@@ -5,6 +5,7 @@ package report
 
 import (
 	"testing"
+	"time"
 
 	"github.com/burrowscope/burrowscope/inventory"
 )
@@ -44,5 +45,15 @@ func TestNICSpeedKeepsFractions(t *testing.T) {
 		if got := nicSpeedCell(inventory.HostNIC{SpeedMbps: mbps}).Text; got != want {
 			t.Errorf("nicSpeedCell(%d) = %q, want %q", mbps, got, want)
 		}
+	}
+}
+
+// A date cell keeps its zone's offset, so an export can write the day the
+// cell's text shows.
+func TestDateCellKeepsItsZoneOffset(t *testing.T) {
+	at := time.Date(2026, 12, 14, 20, 0, 0, 0, time.FixedZone("EST", -5*3600))
+	c := dateCell(at)
+	if c.Text != "2026-12-14" || c.Unit != UnitDate || c.Num == nil || *c.Num != float64(at.Unix()) || c.Offset != -5*3600 {
+		t.Errorf("dateCell = %+v (num %v)", c, c.Num)
 	}
 }
