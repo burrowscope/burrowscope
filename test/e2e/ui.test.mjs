@@ -200,11 +200,14 @@ test('a certificate pin planted in localStorage is not used; a confirmed one is 
     return answered;
   };
   try {
+    // BurrowScope keeps Recent itself here (see the test of runs on
+    // different ports), so the planted entry isn't even read.
     await page.evaluate(([server, fingerprint]) => localStorage.setItem('burrowscope.recent',
       JSON.stringify([{ server, username: 'administrator@vsphere.local', fingerprint }])), [addr, fp]);
     await page.reload();
     await page.waitForSelector('text=Connect to vCenter or ESXi');
-    assert.equal(await page.inputValue('#f-server'), addr, 'Recent still fills in the server');
+    await page.fill('#f-server', addr);
+    await page.fill('#f-user', 'administrator@vsphere.local');
     await page.fill('#f-pass', 'secret');
     await submit();
     await page.waitForSelector('.trust');
@@ -1327,6 +1330,79 @@ self.addEventListener('fetch', (e) => {
     bs?.kill();
     await ctx.close();
     squatter.close();
+  }
+});
+
+// Without -addr each run listens on a new random port, so the browser's
+// storage (per origin) starts empty every time: BurrowScope keeps the
+// theme and Recent in its config folder instead, and puts the theme in
+// the page itself so the first paint has it.
+test('the theme and Recent are kept across runs on different ports', async () => {
+  const config = mkdtempSync(join(tmpdir(), 'burrowscope-prefs-'));
+  const ctx = await browser.newContext();
+  const run = async () => {
+    const bs = spawn(binary, ['-no-browser'], { env: { ...process.env, XDG_CONFIG_HOME: config } });
+    let out = '';
+    bs.stdout.on('data', (d) => { out += d; });
+    bs.stderr.on('data', (d) => { out += d; });
+    const end = Date.now() + 15000;
+    let link;
+    while (!(link = out.match(/http:\/\/\S+#token=[A-Za-z0-9_-]+/)?.[0]) && Date.now() < end) await new Promise((r) => setTimeout(r, 50));
+    assert.ok(link, 'no private link:\n' + out);
+    return { bs, link, exited: new Promise((r) => bs.on('exit', r)) };
+  };
+  const posted = (p, field) => p.waitForResponse((r) => r.url().endsWith('/api/prefs') && r.request().method() === 'POST' &&
+    Object.hasOwn(r.request().postDataJSON(), field));
+  let first, second;
+  try {
+    first = await run();
+    const p = await ctx.newPage();
+    await p.goto(first.link);
+    await p.waitForSelector('text=Connect to vCenter or ESXi');
+    const themeSaved = posted(p, 'theme');
+    await p.click('.theme-switch button:has-text("Dark")');
+    assert.equal((await themeSaved).status(), 200);
+    // A connect that succeeds without a vCenter: the demo data stands in.
+    await p.route('**/api/connect', async (route) => route.fulfill({ response: await route.fetch({ url: new URL('/api/demo', first.link).href }) }));
+    await p.fill('#f-server', 'vcsa.lab:8443');
+    await p.fill('#f-user', 'ro@vsphere.local');
+    await p.fill('#f-pass', 'not-kept');
+    const recentSaved = posted(p, 'recent');
+    await p.click('text=Connect and scan');
+    assert.equal((await recentSaved).status(), 200);
+    await p.waitForSelector('text=Needs attention');
+    const text = readFileSync(join(config, 'burrowscope', 'prefs.json'), 'utf8');
+    assert.deepEqual(JSON.parse(text), { version: 1, theme: 'dark', recent: [{ server: 'vcsa.lab:8443', username: 'ro@vsphere.local' }] });
+    assert.ok(!text.includes('not-kept'), 'the password was saved');
+    first.bs.kill();
+    await first.exited;
+
+    second = await run();
+    assert.notEqual(new URL(second.link).port, new URL(first.link).port, 'the same port again');
+    const q = await ctx.newPage();
+    // The app's script keeps the page's theme while it waits for the state.
+    let release;
+    const held = new Promise((r) => { release = r; });
+    await q.route('**/api/state', async (route) => { await held; await route.continue(); });
+    const asked = q.waitForRequest('**/api/state');
+    const res = await q.goto(second.link);
+    assert.ok((await res.text()).includes('<html lang="en" data-prefs="server" data-theme="dark">'), 'the theme is not in the page');
+    await asked;
+    assert.equal(await q.evaluate(() => document.documentElement.dataset.theme), 'dark', 'the theme changed before the state came');
+    release();
+    await q.waitForSelector('text=Connect to vCenter or ESXi');
+    assert.equal(await q.evaluate(() => localStorage.length), 0, 'this origin has its own storage, empty');
+    assert.equal(await q.evaluate(() => document.documentElement.dataset.theme), 'dark');
+    assert.equal(await q.getAttribute('.theme-switch button:has-text("Dark")', 'aria-pressed'), 'true');
+    assert.equal(await q.inputValue('#f-server'), 'vcsa.lab:8443');
+    assert.equal(await q.inputValue('#f-user'), 'ro@vsphere.local');
+    assert.equal(await q.inputValue('#f-pass'), '');
+    assert.equal(await q.locator('.recents .recent:has-text("vcsa.lab:8443")').count(), 1);
+  } finally {
+    first?.bs.kill();
+    second?.bs.kill();
+    await ctx.close();
+    rmSync(config, { recursive: true, force: true });
   }
 });
 

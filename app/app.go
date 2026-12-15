@@ -28,6 +28,7 @@ import (
 	"github.com/burrowscope/burrowscope/internal/browser"
 	"github.com/burrowscope/burrowscope/internal/logbuf"
 	"github.com/burrowscope/burrowscope/internal/pins"
+	"github.com/burrowscope/burrowscope/internal/prefs"
 	"github.com/burrowscope/burrowscope/internal/server"
 	"github.com/burrowscope/burrowscope/internal/version"
 	"github.com/burrowscope/burrowscope/internal/vsphere"
@@ -185,6 +186,7 @@ func run(ctx context.Context, ed edition.Edition, args []string, stdout, stderr 
 		OnQuit:  quit,
 		Edition: ed,
 		Pins:    openPins(opts.container, log),
+		Prefs:   openPrefs(opts.container, log),
 	}
 	if !hasConsole {
 		// No terminal to read the link from: show it instead of leaving the
@@ -246,6 +248,23 @@ func openPins(container bool, log *slog.Logger) *pins.Store {
 		return pins.Open("", wellFormed)
 	}
 	return pins.Open(path, wellFormed)
+}
+
+// openPrefs is where the theme and Recent connections are kept: a private
+// file in the user's config folder, since local mode's port (and with it
+// the browser's storage) changes every run. Nil (the browser keeps them)
+// in a container, whose port is fixed and file system read-only, or when
+// there is no config folder.
+func openPrefs(container bool, log *slog.Logger) *prefs.Store {
+	if container {
+		return nil
+	}
+	path, err := prefs.DefaultPath()
+	if err != nil {
+		log.Warn("no config folder: the theme and Recent are kept by the browser for this run only", "err", err)
+		return nil
+	}
+	return prefs.Open(path)
 }
 
 // Run runs BurrowScope as the given edition with args until ctx ends, as

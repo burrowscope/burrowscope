@@ -102,6 +102,10 @@ async function start(rethrow = false) {
     signedIn = true;
     startHeartbeat();
     state.info = await api.state();
+    if (state.info.prefs) { // saved by BurrowScope, maybe changed in another tab
+      theme = THEMES.includes(state.info.prefs.theme) ? state.info.prefs.theme : 'system';
+      applyTheme();
+    }
     document.title = productName(); // e.g. "BurrowScope Pro" in the browser tab
     await loadEdition(state.info.edition);
     if (state.info.loaded) {
@@ -565,9 +569,35 @@ async function onQuit() {
 // ---------- theme ----------
 
 // "system" follows the OS; light/dark override it (see :root in app.css).
+// In local mode BurrowScope keeps the theme and Recent in its config
+// folder, as this origin's port (and so its storage) changes every run.
+// The page says so (data-prefs, with the saved theme already applied as
+// data-theme, so there is no flash), and /api/state carries them. Else
+// (network mode, a container) this browser's localStorage keeps them.
+const PAGE_PREFS = document.documentElement.dataset.prefs === 'server';
+const serverPrefs = () => (state.info ? !!state.info.prefs : PAGE_PREFS);
 let theme = 'system';
-try { theme = THEMES.includes(localStorage.getItem(THEME_KEY)) ? localStorage.getItem(THEME_KEY) : 'system'; } catch { /* storage blocked */ }
+if (PAGE_PREFS) {
+  theme = THEMES.includes(document.documentElement.dataset.theme) ? document.documentElement.dataset.theme : 'system';
+} else {
+  try { theme = THEMES.includes(localStorage.getItem(THEME_KEY)) ? localStorage.getItem(THEME_KEY) : 'system'; } catch { /* storage blocked */ }
+}
 applyTheme();
+
+// savePrefs saves a change of theme or Recent where they are kept. Before
+// signing in there is no token: the theme then applies to this page only.
+async function savePrefs(change) {
+  if (!serverPrefs()) {
+    try {
+      if (change.theme) localStorage.setItem(THEME_KEY, change.theme);
+      if (change.recent) localStorage.setItem(RECENT_KEY, JSON.stringify(change.recent));
+    } catch { /* still applies for this page */ }
+    return;
+  }
+  if (!signedIn) return;
+  if (state.info?.prefs) Object.assign(state.info.prefs, change);
+  try { await api.setPrefs(change); } catch { /* still applies for this page */ }
+}
 
 function applyTheme() {
   if (theme === 'system') delete document.documentElement.dataset.theme;
@@ -580,7 +610,7 @@ function themeSwitch() {
       type: 'button', 'aria-pressed': String(t === theme), 'data-theme': t,
       onclick: () => {
         theme = t;
-        try { localStorage.setItem(THEME_KEY, t); } catch { /* still applies for this page */ }
+        savePrefs({ theme: t });
         applyTheme();
         for (const b of group.children) b.setAttribute('aria-pressed', String(b.dataset.theme === t));
       },
@@ -657,13 +687,14 @@ function renderLocked(reason) {
     footer());
 }
 
-// Recent keeps server and username only. Trusted certificates are kept by
-// BurrowScope itself, not here: anything this origin's storage holds may
-// have been planted by another page once served on the same port. A
-// fingerprint stored by older versions is dropped.
+// Recent keeps server and username only, in BurrowScope's config folder
+// or this browser's localStorage (see savePrefs). Trusted certificates are
+// kept by BurrowScope itself, not here: anything this origin's storage
+// holds may have been planted by another page once served on the same
+// port. A fingerprint stored by older versions is dropped.
 function recent() {
   try {
-    const list = JSON.parse(localStorage.getItem(RECENT_KEY) || '[]');
+    const list = serverPrefs() ? state.info?.prefs?.recent : JSON.parse(localStorage.getItem(RECENT_KEY) || '[]');
     return Array.isArray(list) ? list.filter((r) => typeof r?.server === 'string' && typeof r?.username === 'string').slice(0, 5)
       .map((r) => ({ server: r.server, username: r.username })) : [];
   } catch {
@@ -672,8 +703,7 @@ function recent() {
 }
 
 function remember(server, username) {
-  const list = [{ server, username }, ...recent().filter((r) => r.server !== server)].slice(0, 5);
-  try { localStorage.setItem(RECENT_KEY, JSON.stringify(list)); } catch { /* ignore */ }
+  return savePrefs({ recent: [{ server, username }, ...recent().filter((r) => r.server !== server)].slice(0, 5) });
 }
 
 function renderConnect() {
@@ -705,7 +735,7 @@ function renderConnect() {
     try {
       await busy('Connecting to ' + creds.server + ' and scanning. Large environments can take a few minutes…', () => api.connect(creds), cancelScan);
       password.value = '';
-      remember(creds.server, creds.username);
+      await remember(creds.server, creds.username);
       state.info = await api.state();
       await openReport();
     } catch (err) {

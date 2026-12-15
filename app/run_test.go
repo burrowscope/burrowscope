@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -599,5 +600,27 @@ func TestMainExitCodes(t *testing.T) {
 	ext := &commandExt{}
 	if code, _, _ := withArgs(t, edition.Edition{Name: "Test", Ext: ext}, "scan", "-x"); code != 3 || len(ext.ran) != 1 || ext.ran[0] != "-x" {
 		t.Errorf("command: exit %d, args %v", code, ext.ran)
+	}
+}
+
+// The theme and Recent are kept in the config folder in local mode; in a
+// container, or without a config folder, the browser keeps them.
+func TestOpenPrefs(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("XDG_CONFIG_HOME decides the config folder on Linux only")
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	if s := openPrefs(false, log); s == nil || s.Path() != filepath.Join(dir, "burrowscope", "prefs.json") {
+		t.Errorf("local mode: %+v", s)
+	}
+	if s := openPrefs(true, log); s != nil {
+		t.Errorf("container: %s", s.Path())
+	}
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("HOME", "")
+	if s := openPrefs(false, log); s != nil {
+		t.Errorf("no config folder: %s", s.Path())
 	}
 }

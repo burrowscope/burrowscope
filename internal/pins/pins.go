@@ -109,10 +109,19 @@ func (s *Store) load() (map[string]string, error) {
 		}
 		return m, nil
 	}
-	f, err := os.Open(s.path)
+	// Only a regular file (or a link to one) is opened: opening a FIFO
+	// would block, and with it every connect that reads the pins.
+	fi, err := os.Stat(s.path)
 	if errors.Is(err, os.ErrNotExist) {
 		return m, nil
 	}
+	if err != nil {
+		return m, err
+	}
+	if !fi.Mode().IsRegular() {
+		return m, corruptError{fmt.Errorf("%s is not a regular file; ignored", s.path)}
+	}
+	f, err := os.Open(s.path)
 	if err != nil {
 		return m, err
 	}

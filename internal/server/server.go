@@ -32,6 +32,7 @@ import (
 	"github.com/burrowscope/burrowscope/export"
 	"github.com/burrowscope/burrowscope/internal/logbuf"
 	"github.com/burrowscope/burrowscope/internal/pins"
+	"github.com/burrowscope/burrowscope/internal/prefs"
 	"github.com/burrowscope/burrowscope/internal/version"
 	"github.com/burrowscope/burrowscope/internal/vsphere"
 	"github.com/burrowscope/burrowscope/inventory"
@@ -101,6 +102,11 @@ type Config struct {
 	// are kept, and an untrusted certificate is confirmed at every connect
 	// (network mode, where one user's trust must not apply to another's).
 	Pins *pins.Store
+	// Prefs keeps the theme and the Recent connections for the browser,
+	// whose own storage is lost with local mode's port at every run. Nil:
+	// the browser keeps them (its storage). Not used in network mode,
+	// where one list would show each user's servers to the others.
+	Prefs *prefs.Store
 }
 
 // Server holds the current scan. At most one scan is loaded at a time.
@@ -155,7 +161,8 @@ type Server struct {
 	allowedList []string
 	imports     chan struct{} // maxImports slots
 
-	pins *pins.Store // nil: pins are not kept (see Config.Pins)
+	pins  *pins.Store  // nil: pins are not kept (see Config.Pins)
+	prefs *prefs.Store // nil: the browser keeps them (see Config.Prefs)
 	// offered is the fingerprint of the untrusted certificate last shown
 	// for a server (by offerKey), so the user's "Trust and connect" can be
 	// told from a fingerprint the browser merely sent (see pinFor).
@@ -170,11 +177,12 @@ func New(cfg Config) *Server {
 		now = time.Now
 	}
 	s := &Server{auth: newAuth(cfg.Token, now(), cfg.OnTokenRotated, cfg.OnBootExpired), static: cfg.Static, log: cfg.Log, now: now, hosts: map[string]bool{}, origins: map[string]bool{},
-		imports: make(chan struct{}, maxImports), pins: cfg.Pins, offered: map[string]string{}}
+		imports: make(chan struct{}, maxImports), pins: cfg.Pins, prefs: cfg.Prefs, offered: map[string]string{}}
 	s.life, s.endLife = context.WithCancel(context.Background())
 	s.logs, s.onQuit, s.edition = cfg.Logs, cfg.OnQuit, cfg.Edition
 	s.lastSeen.Store(now().UnixNano())
 	if cfg.Network != nil {
+		s.prefs = nil
 		s.logins = newLogins(cfg.Network)
 		if len(cfg.Network.Servers) > 0 {
 			s.allowed = map[string]bool{} // fail closed: an allowlist of only bad entries allows nothing
@@ -214,6 +222,8 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("POST /api/ping", s.handlePing)
 	api.HandleFunc("POST /api/quit", s.handleQuit)
 	api.HandleFunc("POST /api/logout", s.handleLogout)
+	api.HandleFunc("GET /api/prefs", s.handlePrefs)
+	api.HandleFunc("POST /api/prefs", s.handleSetPrefs)
 	// Scan data, compressed when the browser accepts it (see gzipped:
 	// never a response with a secret in it). XLSX is a zip already.
 	api.HandleFunc("GET /api/overview", gzipped(s.handleOverview))
@@ -243,6 +253,9 @@ func (s *Server) Handler() http.Handler {
 	// The app's static files hold no data, so they need no token; every
 	// piece of inventory comes from the guarded API.
 	root.Handle("/", getOnly(http.FileServerFS(s.static)))
+	if s.prefs != nil {
+		root.HandleFunc("GET /{$}", s.handleIndex)
+	}
 	if ext := s.edition.Ext; ext != nil {
 		root.Handle("/ext/", getOnly(http.StripPrefix("/ext/", http.FileServerFS(ext.Assets()))))
 	}
@@ -437,6 +450,9 @@ type stateResponse struct {
 	Pending []string `json:"pending,omitempty"`
 	// Ext is the edition extension's own state.
 	Ext any `json:"ext,omitempty"`
+	// Prefs are the saved preferences when BurrowScope keeps them (see
+	// Config.Prefs); absent, the browser keeps them.
+	Prefs *prefs.Prefs `json:"prefs,omitempty"`
 }
 
 type editionInfo struct {
@@ -465,6 +481,10 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 	s.mu.RLock()
 	resp.Pending = s.pending
 	s.mu.RUnlock()
+	if s.prefs != nil {
+		p := s.getPrefs()
+		resp.Prefs = &p
+	}
 	writeJSON(w, http.StatusOK, resp)
 }
 

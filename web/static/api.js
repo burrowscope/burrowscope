@@ -152,6 +152,8 @@ export const api = {
   // Before the first 202 there is no id yet: then the running scan.
   cancelScan: () => request('POST', '/api/scan/cancel' + (scanning == null ? '' : '?id=' + encodeURIComponent(String(scanning)))),
   disconnect: () => request('POST', '/api/disconnect'),
+  // Saves the theme and/or Recent, when BurrowScope keeps them (state.prefs).
+  setPrefs: (prefs) => request('POST', '/api/prefs', prefs),
   overview: () => request('GET', '/api/overview'),
   logs: (after) => request('GET', '/api/logs?after=' + encodeURIComponent(String(after))),
   ping: () => request('POST', '/api/ping', undefined, true),

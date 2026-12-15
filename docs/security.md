@@ -71,8 +71,10 @@ when it is served on the same port later.
   against that cached copy and survives until it expires, and a page or
   script left in the cache with no worker is served from there. Neither
   is cleaned up, and nor is
-  `localStorage` (only the theme and Recent's server and username are
-  kept there: certificate pins are not, see *vCenter connection*).
+  `localStorage` (with a fixed `-addr` nothing reads it: the theme and
+  Recent are kept by BurrowScope, see *Preferences*; in a container only
+  those two are kept there, never certificate pins, see *vCenter
+  connection*).
 
 ### Authentication: per-run bearer token, no cookies
 - A 256-bit random API token is generated at each start.
@@ -355,9 +357,8 @@ is accepted. XLSX is already a zip and isn't compressed again.
   userinfo, so the password isn't kept with it.
 - Never logged; `url.Error` values are rewritten so URLs can't leak into
   messages. A test asserts the password isn't in connection errors.
-- Not stored by the browser app; only server name and username go to
-  **Recent** (in `localStorage`, per origin: with the random port, per
-  run).
+- Not stored by the browser app or BurrowScope; only server name and
+  username go to **Recent** (see *Preferences*).
 - License keys are masked (last group only) at collection time. The full key
   never enters memory structures, exports or saved scans.
 
@@ -383,8 +384,9 @@ is accepted. XLSX is already a zip and isn't compressed again.
   Support` on macOS, `%AppData%` on Windows): folder 0700, file 0600,
   written to a temporary file and renamed over the old one. It is read at
   every connect, at most 1 MB and 1,000 servers, keyed by host (lower
-  case) and port. A corrupt or oversized file is ignored (and logged) and
-  replaced at the next pin. Delete the file to forget the pins (or remove
+  case) and port, and only if it is a regular file (a FIFO would block the
+  connect). A corrupt, oversized or non-regular file is ignored (and
+  logged) and replaced at the next pin. Delete the file to forget the pins (or remove
   one server's entry, keeping the JSON valid); it takes effect at the next
   connect. Pins are not secret,
   but they decide which certificate gets the password.
@@ -465,6 +467,48 @@ is accepted. XLSX is already a zip and isn't compressed again.
   reproducible with `make icons`. The manifest requests no elevation
   (`asInvoker`). The macOS `.app` launcher only runs `open -a Terminal` on
   the binary inside the bundle.
+
+### Preferences
+- Local mode keeps the theme and **Recent** (the last 5 servers and
+  usernames) in `burrowscope/prefs.json` in the user's config folder, as
+  the pins file is kept: folder 0700, file 0600, a temporary file renamed
+  over the old one, read afresh at each request, at most 64 KB, and only
+  if it is a regular file (a FIFO would block). A corrupt, oversized or
+  non-regular file is ignored (and logged) and replaced at the next
+  change; one that can't be read is left alone. Delete it to forget them.
+  Two copies running at once can overwrite each other's change (each
+  writes whole fields); that costs a Recent entry or a theme, not
+  security.
+  Why: the random port gives each run a new origin, and `localStorage`
+  with it.
+- `GET`/`POST /api/prefs` and the `prefs` field of `/api/state` sit behind
+  the token, Origin, `Sec-Fetch-Site`, Host and JSON-body checks. A write
+  is checked strictly: the theme is one of `system`, `light`, `dark`; at
+  most 5 entries, each a server the connect form accepts
+  (`vsphere.ParseServer`, no surrounding space) and a username of 1–256
+  bytes without surrounding space, control, formatting, line/paragraph
+  separator or private-use characters; any
+  other field is refused (400), so a password or fingerprint can't be
+  stored. Entries read from the file are checked the same way; bad ones
+  are dropped.
+- The page (`/`, which needs no token) carries only the theme, as
+  `data-theme` on `<html>` from that fixed set, plus `data-prefs="server"`,
+  so the first paint is in the saved theme. Attributes only: the CSP is
+  unchanged. Recent is never in the page.
+- What's on disk is not secret, but it is a list of the user's vCenters
+  and account names, readable by the user (and administrators). Nothing
+  reads it to decide trust: Recent only fills in the connect form.
+- **Network mode keeps none.** One shared list would show each signed-in
+  user's servers and usernames to the others, so the server ignores a
+  store there (`/api/prefs` is 404) and each browser keeps its own in
+  `localStorage` (the service's origin is fixed).
+- **A container, or no config folder**, also leaves them to the browser:
+  a container's port is fixed, so `localStorage` lasts, and its file
+  system is read-only. Without a config folder they last one run.
+  `localStorage` on the loopback origin can be written by a page once
+  served on that port (see *Pages once served on BurrowScope's port*);
+  there it holds only the theme and Recent, which fill in the form and
+  decide nothing.
 
 ## Known limits
 

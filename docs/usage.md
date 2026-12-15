@@ -37,9 +37,14 @@ or in another tab). A new link is made every time BurrowScope starts.
 
 The port is picked at random each time (from 49152–65535), so no other
 program can serve a page there beforehand and wait for BurrowScope's (see
-[security.md](security.md)). Because the browser keeps **Recent** and the
-theme per address, they last for that run only. To keep them, choose a
-fixed address with `-addr 127.0.0.1:<port>`.
+[security.md](security.md)). The browser's own storage belongs to the
+address, so it starts empty every run; BurrowScope therefore keeps
+**Recent** and the theme itself, in `burrowscope/prefs.json` in your
+config folder (`~/.config` on Linux, `~/Library/Application Support` on
+macOS, `%AppData%` on Windows), next to the certificates you trusted. The
+file holds the theme and, for each recent connection, the server and
+username: never a password or a certificate. Delete it to forget them.
+Without a config folder they are kept by the browser, for that run only.
 
 If you open the address without the link you'll see a "locked"
 page: paste the link from the terminal instead. If BurrowScope ever says
@@ -87,9 +92,10 @@ Enter the **server** (`vcsa01.example.com` or `vcsa01.example.com:443` — no
   - Pinning needs a direct connection. If `HTTPS_PROXY` is set, a
     certificate this computer doesn't trust is refused outright, with no
     prompt to pin it.
-- The password is not stored anywhere. The server and username are
-  remembered in this browser under **Recent**, for this run unless you
-  start BurrowScope with a fixed `-addr`.
+- The password is not stored anywhere. The last 5 servers and usernames
+  are remembered under **Recent**: in `burrowscope/prefs.json` in your
+  config folder (see above; delete it to forget them). A BurrowScope
+  server in network mode, or in a container, leaves them to your browser.
 - A scan of a large vCenter can take minutes. **Cancel** under the
   progress message stops it. The scan runs in BurrowScope, not in the
   browser's request, so closing the page or a proxy timing out doesn't
@@ -148,7 +154,8 @@ demo data**.
   when a row is opened, which keeps even very large views quick to open.
 - **Theme** — the footer switch picks **System** (the default, which follows
   your OS light/dark setting), **Light** or **Dark**. The choice is
-  remembered in this browser.
+  remembered with **Recent** (in `prefs.json`, or by the browser in
+  network mode and in a container).
 - **Quit** — in the footer. Stops BurrowScope, the same as Ctrl+C in its
   terminal.
 - **Quit** and **Disconnect/Close** ask first, in a dialog inside the page,

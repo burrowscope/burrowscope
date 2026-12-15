@@ -59,7 +59,8 @@ To use another port, change both sides and the address:
   own interfaces, the whole LAN included.
 - vCenters with a publicly trusted certificate verify against the bundled
   CA certificates. A self-signed certificate is checked and pinned in the
-  app, as on the desktop. Recent is kept in your browser; a trusted
+  app, as on the desktop. Recent and the theme are kept in your browser
+  (the port is fixed, so they last); a trusted
   certificate is kept in memory until the container stops, so you confirm
   it again after a restart.
 - Saved scans and exports download through your browser, so nothing needs
