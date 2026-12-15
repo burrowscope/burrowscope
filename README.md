@@ -54,10 +54,10 @@ Then enter your vCenter (or ESXi) address and a read-only account — or click
 | *(none)* | Start and open the default browser |
 | `-no-browser` | Don't open a browser; print the private link instead (for SSH sessions, or if no browser launcher is found) |
 | `-demo` | Start with demo data loaded |
-| `-addr 127.0.0.1:7600` | Loopback address/port. Non-loopback addresses are refused. If the default port is busy a free one is picked |
+| `-addr 127.0.0.1:PORT` | Loopback address and port. Non-loopback addresses are refused. Without it, BurrowScope picks a random free port, different each run (7600 with `-container`) |
 | `-verbose` | Debug logging, including each HTTP request |
 | `-version` | Print the version |
-| `-container` | Inside a container only: listen on the container's network at the `-addr` port, no browser (the image sets it) |
+| `-container` | Inside a container only: listen on the container's network at the `-addr` port (7600 by default), no browser (the image sets it) |
 
 ### In a container
 

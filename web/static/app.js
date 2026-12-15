@@ -729,7 +729,7 @@ function renderConnect() {
         row('Subject', cert.subject), row('Issuer', cert.issuer),
         row('Expires', cert.expired ? pill(cert.notAfter + ' (expired)', 'warn') : cert.notAfter)),
       h('p', { class: 'muted small' }, 'Compare the fingerprint with the one your vCenter shows. Trusting pins this exact certificate for ' +
-        creds.server + (state.info?.network ? ', for this connection only.' : '. BurrowScope remembers it on this computer, and any other certificate is refused.')),
+        creds.server + (state.info?.network ? ', for this connection only.' : '. BurrowScope remembers it, and any other certificate is refused.')),
       h('div', { class: 'actions' },
         // A changed certificate may be an interception: no primary button, and Cancel gets focus.
         h('button', { type: 'button', class: cert.changed ? 'btn' : 'btn btn-primary', onclick: () => { close(); connect({ ...creds, fingerprint: cert.fingerprint }); } },

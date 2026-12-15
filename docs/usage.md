@@ -23,10 +23,10 @@ prints to that window instead.
 BurrowScope prints a private link and opens it in your default browser:
 
 ```
-BurrowScope v0.1.0 is running at http://127.0.0.1:7600/
+BurrowScope v0.1.0 is running at http://127.0.0.1:52817/
 Your private link (keep it to yourself):
 
-  http://127.0.0.1:7600/#token=…
+  http://127.0.0.1:52817/#token=…
 
 Press Ctrl+C to quit.
 ```
@@ -35,7 +35,13 @@ The browser is opened with a separate one-time code. The link in the
 terminal is for opening BurrowScope yourself (with `-no-browser`, over SSH,
 or in another tab). A new link is made every time BurrowScope starts.
 
-If you open `http://127.0.0.1:7600/` without the link you'll see a "locked"
+The port is picked at random each time (from 49152–65535), so no other
+program can serve a page there beforehand and wait for BurrowScope's (see
+[security.md](security.md)). Because the browser keeps **Recent** and the
+theme per address, they last for that run only. To keep them, choose a
+fixed address with `-addr 127.0.0.1:<port>`.
+
+If you open the address without the link you'll see a "locked"
 page: paste the link from the terminal instead. If BurrowScope ever says
 "access was reset", the launch code was used twice. That is harmless if you
 opened it twice yourself. Use the new link it prints.
@@ -82,7 +88,8 @@ Enter the **server** (`vcsa01.example.com` or `vcsa01.example.com:443` — no
     certificate this computer doesn't trust is refused outright, with no
     prompt to pin it.
 - The password is not stored anywhere. The server and username are
-  remembered in this browser under **Recent**.
+  remembered in this browser under **Recent**, for this run unless you
+  start BurrowScope with a fixed `-addr`.
 - A scan of a large vCenter can take minutes. **Cancel** under the
   progress message stops it. The scan runs in BurrowScope, not in the
   browser's request, so closing the page or a proxy timing out doesn't

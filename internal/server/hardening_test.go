@@ -219,3 +219,51 @@ func TestImportsAreLimited(t *testing.T) {
 		t.Errorf("after: %d %s", w.Code, w.Body.String())
 	}
 }
+
+// A service worker left on this origin by another program (one that served
+// a page on this port while BurrowScope wasn't running) is replaced by one
+// that removes itself: whatever path its script had, the browser's update
+// check (Service-Worker: script) gets 200 with that script, not a 404,
+// which would leave the worker in place. Nothing else changes: the same
+// constant script for every path, no token needed or given, and requests
+// without the header get what they always got.
+func TestStaleServiceWorkersAreRemoved(t *testing.T) {
+	s := newTestServer(t)
+	for _, path := range []string{"/sw.js", "/a/b/worker.js?v=2", "/", "/api/state", "/api/session", "/ext/x.js"} {
+		w := do(t, s, req{path: path, noAuth: true, headers: map[string]string{"Service-Worker": "script"}})
+		h := w.Header()
+		if w.Code != http.StatusOK || h.Get("Content-Type") != "text/javascript; charset=utf-8" ||
+			h.Get("Service-Worker-Allowed") != "/" || h.Get("Clear-Site-Data") != `"cache"` {
+			t.Errorf("%s: %d %v", path, w.Code, h)
+		}
+		if w.Body.String() != staleWorker || strings.Contains(w.Body.String(), testToken) {
+			t.Errorf("%s: body %q", path, w.Body.String())
+		}
+		if h.Get("Content-Security-Policy") == "" || h.Get("Cache-Control") != "no-store" {
+			t.Errorf("%s: security headers missing: %v", path, h)
+		}
+	}
+	for _, want := range []string{"skipWaiting()", "registration.unregister()", "client.navigate(client.url)"} {
+		if !strings.Contains(staleWorker, want) {
+			t.Errorf("the worker lacks %q", want)
+		}
+	}
+
+	// Without the header, or not a GET, or for another Host: unchanged.
+	if w := do(t, s, req{path: "/sw.js", noAuth: true}); w.Code != http.StatusNotFound || w.Header().Get("Clear-Site-Data") != "" {
+		t.Errorf("plain /sw.js: %d %v", w.Code, w.Header())
+	}
+	if w := do(t, s, req{path: "/api/state", noAuth: true}); w.Code != http.StatusUnauthorized {
+		t.Errorf("plain /api/state without the token: %d", w.Code)
+	}
+	if w := do(t, s, req{method: http.MethodPost, path: "/api/quit", noAuth: true, headers: map[string]string{"Service-Worker": "script"}}); w.Code != http.StatusUnauthorized {
+		t.Errorf("POST with the header skipped the token check: %d", w.Code)
+	}
+	hr := httptest.NewRequest(http.MethodGet, "http://evil.example:7600/sw.js", nil)
+	hr.Header.Set("Service-Worker", "script")
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, hr)
+	if w.Code != http.StatusMisdirectedRequest {
+		t.Errorf("another Host: %d", w.Code)
+	}
+}

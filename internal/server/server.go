@@ -247,7 +247,7 @@ func (s *Server) Handler() http.Handler {
 		root.Handle("/ext/", getOnly(http.StripPrefix("/ext/", http.FileServerFS(ext.Assets()))))
 	}
 
-	return securityHeaders(s.hostCheck(accessLog(s.log, root)), s.logins != nil && !s.logins.cfg.SelfSigned)
+	return securityHeaders(s.hostCheck(accessLog(s.log, s.removeWorkers(root))), s.logins != nil && !s.logins.cfg.SelfSigned)
 }
 
 // LoadDemo replaces the current scan with demo data.

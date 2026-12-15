@@ -14,7 +14,7 @@ what it defends against and how.
 | Hostile saved scans | Someone sends you a crafted `.json` scan |
 | Credential exposure | The password ends up in a log, error message, URL or browser storage |
 | Network attackers | Interception between BurrowScope and vCenter |
-| Pages once served on BurrowScope's port | While BurrowScope isn't running, another program (or user) serves a page at `http://127.0.0.1:7600` and writes to that origin's `localStorage`, e.g. a certificate pin for its own fake vCenter |
+| Pages once served on BurrowScope's port (**high**) | While BurrowScope isn't running, another program (or user) serves a page on the port BurrowScope will use. That origin is then theirs too: a **service worker** registered there sees every later page load (the private link included) and can stand in for the app to collect vCenter passwords; a script left in the browser's cache, or a value in `localStorage` (e.g. a certificate pin for its own fake vCenter), works the same way. See *Pages once served on BurrowScope's port* below |
 
 ## Controls
 
@@ -25,9 +25,54 @@ what it defends against and how.
 - **Exclusive bind on Windows** (`SO_EXCLUSIVEADDRUSE`). Without it, another
   user could bind the same port with `SO_REUSEADDR` and serve a fake login
   page. Unix kernels already prevent this across users.
+- **A random port per run.** Without `-addr`, BurrowScope listens on a
+  port drawn at random (`crypto/rand`) from 49152–65535, new each run
+  (the system's own choice of port is sequential on some systems). A
+  fixed port would let anyone prepare that origin while BurrowScope isn't
+  running (see below). With `-container` the port is fixed (7600) so it
+  can be published; the container isn't a shared desktop.
 - **Host header check** — only `127.0.0.1:<port>`, `localhost:<port>` and
   `[::1]:<port>` are accepted (HTTP 421 otherwise). This stops DNS
   rebinding.
+
+### Pages once served on BurrowScope's port
+A browser treats `http://127.0.0.1:<port>` as one origin, whatever program
+answers there, and it is a secure context, so a page any program served
+there earlier could register a service worker for it, cache responses
+for it, or write to its storage. BurrowScope's page meets all of that
+when it is served on the same port later.
+- **Random port** (above): without `-addr` no one can know the next port
+  in advance. Someone who sees the port while BurrowScope runs can serve
+  it after it stops, but the next run uses another.
+- **Workers are removed.** BurrowScope has no service worker, so a
+  request for a worker script (`Service-Worker: script`, sent by the
+  browser when it registers a worker or checks one for updates, for
+  whatever path its script had) gets, instead of a 404 (which makes the
+  browser keep the old worker), a fixed script that takes over at once,
+  unregisters itself and reloads the tabs it controlled, which then load
+  the real app. It is sent with `Service-Worker-Allowed: /` (the worker's
+  scope may be above its script) and `Clear-Site-Data: "cache"`, which
+  drops pages and scripts left in the browser's cache for this origin
+  (BurrowScope's own responses are `no-store`). Not `"storage"`: in
+  Chrome that deletes the worker's registration before the replacement
+  can run, so the tab the old worker controls would stay under it. This
+  answer is the same constant script for any path, token or not, and the
+  Host check still applies; a page on another origin can't send that
+  header without a CORS preflight, which fails. A `POST` with the header
+  is handled like any other request.
+- **Limits.** The browser checks a worker when a page it controls loads,
+  so the first page load after the worker was planted still goes through
+  it (and it sees that load's link) until the replacement takes over,
+  about a second later. Use the terminal's link if that happens, as the
+  launch code may already be used. With a fixed `-addr` (or
+  `-container`), some things left there can't be reached from the
+  server, because the browser never asks it: a worker registered with
+  `updateViaCache: 'all'` whose script was cached for a day is checked
+  against that cached copy and survives until it expires, and a page or
+  script left in the cache with no worker is served from there. Neither
+  is cleaned up, and nor is
+  `localStorage` (only the theme and Recent's server and username are
+  kept there: certificate pins are not, see *vCenter connection*).
 
 ### Authentication: per-run bearer token, no cookies
 - A 256-bit random API token is generated at each start.
@@ -311,7 +356,8 @@ is accepted. XLSX is already a zip and isn't compressed again.
 - Never logged; `url.Error` values are rewritten so URLs can't leak into
   messages. A test asserts the password isn't in connection errors.
 - Not stored by the browser app; only server name and username go to
-  **Recent**.
+  **Recent** (in `localStorage`, per origin: with the random port, per
+  run).
 - License keys are masked (last group only) at collection time. The full key
   never enters memory structures, exports or saved scans.
 

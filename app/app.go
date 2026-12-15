@@ -8,6 +8,8 @@ package app
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"flag"
 	"fmt"
@@ -32,7 +34,10 @@ import (
 	"github.com/burrowscope/burrowscope/web"
 )
 
-const defaultAddr = "127.0.0.1:7600"
+// containerAddr is where -container listens unless -addr says otherwise:
+// a fixed port, so it can be published. On a desktop the default is a
+// random port per run (listenRandom).
+const containerAddr = "127.0.0.1:7600"
 
 // idleQuit: without a terminal (the Windows app) there is no Ctrl+C, so
 // BurrowScope quits this long after its last browser tab closed. A var so
@@ -85,7 +90,7 @@ func parseFlags(ed edition.Edition, args []string, stderr io.Writer) (options, e
 		f.Flags(fs)
 	}
 	fs.SetOutput(stderr)
-	fs.StringVar(&o.addr, "addr", defaultAddr, "loopback address to listen on (127.0.0.1, ::1 or localhost, with port)")
+	fs.StringVar(&o.addr, "addr", "", "loopback address to listen on (127.0.0.1, ::1 or localhost, with port) (default: a random free port on 127.0.0.1, different each run; 7600 with -container)")
 	fs.BoolVar(&o.noBrowser, "no-browser", false, "do not open a web browser; print the link instead")
 	fs.BoolVar(&o.demo, "demo", false, "start with demo data loaded")
 	fs.BoolVar(&o.verbose, "verbose", false, "log debug detail, including every HTTP request")
@@ -147,6 +152,9 @@ func run(ctx context.Context, ed edition.Edition, args []string, stdout, stderr 
 
 	var ln net.Listener
 	if opts.container {
+		if opts.addr == "" {
+			opts.addr = containerAddr
+		}
 		ln, err = listenContainer(ctx, opts.addr)
 		opts.noBrowser = true // there is no desktop in a container
 	} else {
@@ -304,9 +312,12 @@ func waitAndShutdown(ctx context.Context, app *server.Server, httpSrv *http.Serv
 
 // listen binds a loopback address. BurrowScope refuses to listen on any
 // other interface: the UI accepts vCenter credentials and must not be
-// reachable from the network. If the default port is busy, a free one is
-// picked so a second copy can still start.
+// reachable from the network. Without an address (no -addr) it picks a
+// random port.
 func listen(ctx context.Context, addr string, log *slog.Logger) (net.Listener, error) {
+	if addr == "" {
+		return listenRandom(ctx, log)
+	}
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, fmt.Errorf("invalid -addr %q: %w", addr, err)
@@ -319,16 +330,42 @@ func listen(ctx context.Context, addr string, log *slog.Logger) (net.Listener, e
 	}
 	lc := net.ListenConfig{Control: exclusiveBind}
 	ln, err := lc.Listen(ctx, "tcp", net.JoinHostPort(host, port))
-	// Any failure on the default port (usually "in use"; the error type
-	// differs per OS) falls back to a free port.
-	if err != nil && addr == defaultAddr {
-		log.Info("default port unavailable, picking a free one", "port", port, "err", err)
-		ln, err = lc.Listen(ctx, "tcp", net.JoinHostPort(host, "0"))
-	}
 	if err != nil {
 		return nil, fmt.Errorf("listen on %s: %w", addr, err)
 	}
 	return ln, nil
+}
+
+// listenRandom binds 127.0.0.1 at a port drawn at random from the dynamic
+// range (49152-65535), new each run. A fixed port is an origin anyone can
+// serve while BurrowScope isn't running, leaving a service worker or
+// storage there for BurrowScope's page to meet later; a port nobody can
+// predict leaves nothing to prepare. (The system's own choice for port 0
+// is sequential on some systems, so it is only the last resort.)
+func listenRandom(ctx context.Context, log *slog.Logger) (net.Listener, error) {
+	lc := net.ListenConfig{Control: exclusiveBind}
+	for range 50 {
+		ln, err := lc.Listen(ctx, "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(randomPort())))
+		if err == nil {
+			return ln, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+	}
+	log.Info("no random port was free, letting the system pick one")
+	ln, err := lc.Listen(ctx, "tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, fmt.Errorf("listen on 127.0.0.1: %w", err)
+	}
+	return ln, nil
+}
+
+// randomPort is a port from 49152-65535, from crypto/rand.
+func randomPort() int {
+	var b [2]byte
+	_, _ = rand.Read(b[:]) // never fails (Go 1.24+)
+	return 49152 + int(binary.BigEndian.Uint16(b[:])%16384)
 }
 
 // listenContainer binds every interface of the container's own network, at

@@ -9,3 +9,8 @@ coverage.*
 burrowscope-*.json
 burrowscope-*.xlsx
 burrowscope-*.csv
+# Secrets and keys.
+.env
+.dev.vars
+*.pem
+*.key

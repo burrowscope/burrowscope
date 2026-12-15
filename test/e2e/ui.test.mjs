@@ -11,6 +11,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { X509Certificate } from 'node:crypto';
+import { createServer as createHTTPServer } from 'node:http';
 import { createServer as createTLSServer } from 'node:tls';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -1266,6 +1267,67 @@ test('reusing the launch link revokes access and says why', async () => {
   await page.waitForSelector('h1');
   assert.match(await page.textContent('h1'), /terminal link/);
   await waitFor(() => stdout.includes('Access was reset'), 'new link printed in terminal');
+});
+
+test('a service worker and cached script left on the port by another program are removed', async () => {
+  // While BurrowScope isn't running, another program serves a page on its
+  // port: it registers a worker (script below its scope, as any path may
+  // be) that answers every page load, and leaves its own app.js cached.
+  const sw = `self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
+self.addEventListener('fetch', (e) => {
+  if (e.request.mode === 'navigate') e.respondWith(new Response('<h1>HIJACKED</h1>', { headers: { 'content-type': 'text/html' } }));
+});`;
+  const squatter = createHTTPServer((req, res) => {
+    if (req.url === '/') {
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end('<!doctype html><script src="/app.js"></script>');
+    } else if (req.url === '/app.js') {
+      res.writeHead(200, { 'content-type': 'text/javascript', 'cache-control': 'max-age=86400' });
+      res.end("document.title = 'squatter'; if (location.hash === '') navigator.serviceWorker.register('/deep/sw.js', { scope: '/' });");
+    } else if (req.url === '/deep/sw.js') {
+      res.writeHead(200, { 'content-type': 'text/javascript', 'service-worker-allowed': '/' });
+      res.end(sw);
+    } else {
+      res.writeHead(404).end();
+    }
+  });
+  await new Promise((r) => squatter.listen(0, '127.0.0.1', r));
+  const port = squatter.address().port;
+  const ctx = await browser.newContext();
+  let bs, out = '';
+  try {
+    const p = await ctx.newPage();
+    await p.goto(`http://127.0.0.1:${port}/`);
+    await p.evaluate(() => navigator.serviceWorker.ready);
+    await p.close();
+    await new Promise((r) => { squatter.close(r); squatter.closeAllConnections(); });
+
+    bs = spawn(binary, ['-addr', `127.0.0.1:${port}`, '-no-browser'], { env: { ...process.env, XDG_CONFIG_HOME: join(tmp, 'config') } });
+    bs.stdout.on('data', (d) => { out += d; });
+    bs.stderr.on('data', (d) => { out += d; });
+    const end = Date.now() + 15000;
+    let link;
+    while (!(link = out.match(/http:\/\/\S+#token=[A-Za-z0-9_-]+/)?.[0]) && Date.now() < end) await new Promise((r) => setTimeout(r, 50));
+    assert.ok(link, 'no private link:\n' + out);
+
+    // The first visit may meet the old worker, but its update check gets
+    // the replacement, which removes it and reloads the tab: the real app.
+    const v = await ctx.newPage();
+    await v.goto(link);
+    await v.waitForSelector('text=Connect to vCenter or ESXi', { timeout: 10000 });
+    assert.equal(await v.evaluate(() => navigator.serviceWorker.getRegistrations().then((r) => r.length)), 0);
+    await v.goto('about:blank');
+    await v.goto(link);
+    await v.waitForSelector('text=Connect to vCenter or ESXi');
+    assert.equal(await v.title(), 'BurrowScope');
+    assert.equal(await v.locator('text=HIJACKED').count(), 0);
+    assert.match(out, /removing a service worker that another program left on this port/);
+  } finally {
+    bs?.kill();
+    await ctx.close();
+    squatter.close();
+  }
 });
 
 test('Quit stops BurrowScope', async () => {

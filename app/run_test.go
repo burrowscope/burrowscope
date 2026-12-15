@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -380,26 +381,53 @@ func TestListen(t *testing.T) {
 	if ip := ln.Addr().(*net.TCPAddr).IP; !ip.Equal(net.IPv4(127, 0, 0, 1)) {
 		t.Errorf("localhost bound %v, want 127.0.0.1", ip)
 	}
-	// A port taken by another listener is an error, except the default
-	// one, which falls back to a free port.
+	// A port taken by another listener is an error.
 	port := strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
 	if _, err := listen(t.Context(), "127.0.0.1:"+port, log); err == nil || !strings.Contains(err.Error(), "listen on 127.0.0.1:"+port) {
 		t.Errorf("busy port: %v", err)
 	}
 	_ = ln.Close()
+}
 
-	held, err := net.Listen("tcp", defaultAddr)
-	if err == nil { // else something else holds it, which is as good
-		defer func() { _ = held.Close() }()
+// Without -addr, each run listens on a port nobody could have predicted
+// (and served a page on, leaving a service worker behind for BurrowScope's
+// page): random, from the dynamic range, new each time.
+func TestRunPicksARandomPort(t *testing.T) {
+	fakeBrowser(t, nil)
+	seen := map[string]bool{}
+	for range 3 {
+		r := start(t, edition.Free(), []string{"-no-browser"}, true, "Press Ctrl+C to quit.")
+		base, _ := r.link(t)
+		u, err := url.Parse(base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p, _ := strconv.Atoi(u.Port()); u.Hostname() != "127.0.0.1" || p < 49152 || p > 65535 {
+			t.Errorf("link %s: want 127.0.0.1 at a port in 49152-65535", base)
+		}
+		seen[u.Port()] = true
+		r.cancel()
+		if err := r.wait(t); err != nil {
+			t.Fatal(err)
+		}
 	}
-	var logged strings.Builder
-	ln, err = listen(t.Context(), defaultAddr, slog.New(slog.NewTextHandler(&logged, nil)))
+	if len(seen) == 1 {
+		t.Errorf("three runs all used port %v", seen)
+	}
+}
+
+// A container keeps its fixed port, so it can be published.
+func TestRunContainerDefaultPort(t *testing.T) {
+	fakeContainer(t)
+	fakeBrowser(t, nil)
+	probe, err := net.Listen("tcp", containerAddr)
 	if err != nil {
-		t.Fatal(err)
+		t.Skipf("%s is taken here: %v", containerAddr, err)
 	}
-	defer func() { _ = ln.Close() }()
-	if ln.Addr().String() == defaultAddr || !strings.Contains(logged.String(), "default port unavailable, picking a free one") {
-		t.Errorf("default port busy: bound %s, logged %q", ln.Addr(), logged.String())
+	_ = probe.Close()
+	r := start(t, edition.Free(), []string{"-container"}, true, "Stop the container to quit.")
+	if base, _ := r.link(t); base != "http://127.0.0.1:7600/" {
+		t.Errorf("container link base %s, want port 7600", base)
 	}
 }
 

@@ -6,6 +6,7 @@ package server
 import (
 	"compress/gzip"
 	"context"
+	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -36,6 +37,53 @@ func securityHeaders(next http.Handler, hsts bool) http.Handler {
 		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
 		h.Set("Cache-Control", "no-store")
 		next.ServeHTTP(w, r)
+	})
+}
+
+// staleWorker is the script served in place of any service worker a
+// browser fetches from this origin. BurrowScope has none, so such a worker
+// was registered by another program that served a page on this port while
+// BurrowScope wasn't running; it would see every page load (the private
+// link included) and could stand in for the app. Browsers keep a worker
+// whose update check answers 404, but replace it with a script that
+// answers 200: this one takes over at once, unregisters itself and
+// reloads the tabs it controls, which then load the real app.
+const staleWorker = `// BurrowScope has no service worker: this one removes the one found here.
+self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', (event) => {
+  event.waitUntil((async () => {
+    await self.registration.unregister();
+    for (const client of await self.clients.matchAll({ type: 'window' })) client.navigate(client.url);
+  })());
+});
+`
+
+// removeWorkers answers a browser's fetch of a service-worker script (the
+// Service-Worker: script header; registration and update checks send it,
+// for whatever path the worker was registered with) with staleWorker,
+// instead of the 404 that would leave the worker in place. A page can't
+// make a cross-origin request with that header without a CORS preflight,
+// which fails, and the answer is the same constant script for everyone,
+// so it opens nothing. Clear-Site-Data "cache" also drops pages and
+// scripts that program left in the browser's cache for this origin
+// (BurrowScope's own responses are never cached). Not "storage": in
+// Chrome that deletes the registration before this worker can run, so
+// the tab the old worker controls stays under it instead of reloading.
+func (s *Server) removeWorkers(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Service-Worker") != "script" || r.Method != http.MethodGet {
+			next.ServeHTTP(w, r)
+			return
+		}
+		s.log.Info("removing a service worker that another program left on this port", "path", r.URL.Path)
+		h := w.Header()
+		h.Set("Content-Type", "text/javascript; charset=utf-8")
+		// The worker may have been registered with a scope above its
+		// script's folder; without this the update would fail and the
+		// browser would keep the old worker.
+		h.Set("Service-Worker-Allowed", "/")
+		h.Set("Clear-Site-Data", `"cache"`)
+		_, _ = io.WriteString(w, staleWorker)
 	})
 }
 

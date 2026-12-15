@@ -52,8 +52,9 @@ To use another port, change both sides and the address:
 
 - The image starts BurrowScope with `-container` (and sets
   `BURROWSCOPE_CONTAINER=1`, which that flag requires). It listens on the
-  container's own network at the `-addr` port and doesn't open a browser.
-  Outside a container the flag is refused.
+  container's own network at the `-addr` port (7600 unless you give one:
+  unlike the desktop's random port, it has to be fixed to be published)
+  and doesn't open a browser. Outside a container the flag is refused.
 - **Don't** use `--network host`: the container then listens on the host's
   own interfaces, the whole LAN included.
 - vCenters with a publicly trusted certificate verify against the bundled

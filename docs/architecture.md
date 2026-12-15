@@ -27,9 +27,10 @@ saved scan opened months later reads as it did then.
 | Path | Responsibility |
 |---|---|
 | `cmd/burrowscope` | The free edition's `main`: `app.Main(edition.Free())` |
-| `app` | The program: flags, loopback (or container) listener, token, browser launch, graceful shutdown |
+| `app` | The program: flags, loopback listener at a random port (or the container's at a fixed one), token, browser launch, graceful shutdown |
 | `edition` | Plug-in points for other editions (see *Editions*) |
 | `inventory` | Plain data model of one scan; JSON shape of saved scans (`SchemaVersion`) |
+| `internal/pins` | Certificates the user trusted (SHA-256 pins per server): a private file in the config folder, or memory only (container, no config folder) |
 | `internal/vsphere` | Read-only collector: login (TLS with optional SHA-256 certificate pinning), one container view, property retrieval per object type |
 | `demo` | Deterministic demo inventory that exercises every view and finding |
 | `report` | Pure functions: inventory → 30 views, row details, findings, overview |
