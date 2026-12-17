@@ -263,13 +263,17 @@ func ico(pngs map[int][]byte) []byte {
 	return append(head.Bytes(), body.Bytes()...)
 }
 
-// icns packs PNG images into a macOS icon file.
+// icns packs PNG images into a macOS icon file, with the types Apple's
+// iconutil writes for an app icon: 128 to 1024 px and the @2x ones (ic11
+// is 16 pt at 2x, ic12 32 pt). Not icp4/icp5/icp6: macOS draws PNG in those
+// small legacy slots as noise in places (Finder's "replace?" alert); it
+// scales the small sizes down from these.
 func icns(pngs map[int][]byte) []byte {
 	entries := []struct {
 		typ  string
 		size int
 	}{
-		{"icp4", 16}, {"icp5", 32}, {"icp6", 64}, {"ic07", 128}, {"ic08", 256}, {"ic09", 512}, {"ic10", 1024},
+		{"ic07", 128}, {"ic08", 256}, {"ic09", 512}, {"ic10", 1024},
 		{"ic11", 32}, {"ic12", 64}, {"ic13", 256}, {"ic14", 512},
 	}
 	var body bytes.Buffer

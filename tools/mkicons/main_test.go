@@ -11,6 +11,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -130,8 +131,12 @@ func TestIcnsLayout(t *testing.T) {
 		types = append(types, string(b[p:p+4]))
 		p += n
 	}
-	if len(types) != 11 || types[0] != "icp4" || types[10] != "ic14" {
-		t.Errorf("entries %v", types)
+	// Only the types Apple's iconutil writes for an app icon: PNG in the
+	// small legacy slots (icp4, icp5, icp6) is drawn as noise by macOS in
+	// places such as Finder's "replace?" alert.
+	want := []string{"ic07", "ic08", "ic09", "ic10", "ic11", "ic12", "ic13", "ic14"}
+	if !slices.Equal(types, want) {
+		t.Errorf("entries %v, want %v", types, want)
 	}
 }
 
