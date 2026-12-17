@@ -18,7 +18,7 @@ GOWINRES_VERSION      := v0.3.3
 
 export CGO_ENABLED := 0
 
-.PHONY: help build run docker docker-images spdx-check demo demo-site demo-serve test cover e2e e2e-setup lint fmt fmt-check vet js-check sec vuln check tools icons linux mac windows cross release-files clean tidy
+.PHONY: help build run docker docker-images spdx-check demo demo-site demo-serve test cover e2e e2e-setup lint fmt fmt-check vet js-check sec vuln check tools icons linux mac windows cross dmg dmg-background release-files clean tidy
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  \033[36m%-11s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -176,6 +176,38 @@ release-files: ## Print the release file names (what the website links to)
 
 tidy: ## go mod tidy
 	go mod tidy
+
+# The drag-to-Applications installers, from `make mac`'s apps. macOS only:
+# dmgbuild runs hdiutil. Its Python (3.11+, e.g. `brew install python`)
+# gets a venv in ./bin with dmgbuild pinned by hash. The release job signs
+# and notarizes the app first, then makes the .dmg the same way.
+DMG_PYTHON ?= python3
+DMG_VENV   := $(BIN)/dmgbuild-venv
+$(DMG_VENV)/bin/dmgbuild: packaging/macos/dmg/requirements.txt
+	@test "$$(uname)" = Darwin || { echo "make dmg needs macOS (dmgbuild runs hdiutil)"; exit 1; }
+	@$(DMG_PYTHON) -c 'import sys; sys.exit(sys.version_info < (3, 11))' || { echo "make dmg needs Python 3.11 or later: brew install python, or DMG_PYTHON=/path/to/python3.12"; exit 1; }
+	rm -rf $(DMG_VENV)
+	$(DMG_PYTHON) -m venv $(DMG_VENV)
+	$(DMG_VENV)/bin/pip install -q --require-hashes --no-deps -r packaging/macos/dmg/requirements.txt
+
+# $(call dmg,GOARCH) makes dist/burrowscope-darwin-GOARCH.dmg from the app
+# `make mac` left in dist/pkg (DMG_APP_DIR to use another, e.g. signed, copy).
+define dmg
+	rm -f $(DIST)/$(BINARY)-darwin-$(1).dmg
+	$(DMG_VENV)/bin/dmgbuild -s packaging/macos/dmg/dmgbuild.py \
+		-D app=$(or $(DMG_APP_DIR),$(DIST)/pkg/darwin-$(1))/BurrowScope.app \
+		-D icon=assets/icon/burrowscope.icns -D background=packaging/macos/dmg/background.png \
+		BurrowScope $(DIST)/$(BINARY)-darwin-$(1).dmg
+endef
+
+dmg: $(DMG_VENV)/bin/dmgbuild ## macOS only: the drag-to-Applications .dmg installers into ./dist (after make mac)
+	@test -d $(or $(DMG_APP_DIR),$(DIST)/pkg/darwin-arm64)/BurrowScope.app || { echo "run make mac first"; exit 1; }
+	$(call dmg,amd64)
+	$(call dmg,arm64)
+
+dmg-background: ## Render the .dmg window's background from its SVG (needs make e2e-setup)
+	ln -sfn ../../../test/e2e/node_modules packaging/macos/dmg/node_modules
+	cd packaging/macos/dmg && node render-background.mjs; status=$$?; rm -f node_modules; exit $$status
 
 clean: ## Remove build output
 	rm -rf $(DIST)

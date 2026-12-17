@@ -28,6 +28,8 @@ with an older Go cannot load Go 1.27 code.
 | `make mac` | `dist/burrowscope-darwin-amd64` (Intel), `-darwin-arm64` (Apple silicon), plus `burrowscope-darwin-<arch>-app.zip` (`BurrowScope.app`) |
 | `make windows` | `dist/burrowscope-windows-amd64.exe`, `-windows-arm64.exe`, with the icon embedded |
 | `make cross` | All of the above |
+| `make dmg` | macOS only, after `make mac`: `dist/burrowscope-darwin-<arch>.dmg`, the drag-to-Applications installer (dmgbuild, pinned by hash in a venv in `bin/`; needs Python 3.11+, e.g. `brew install python`, or `DMG_PYTHON=`) |
+| `make dmg-background` | Render the .dmg window's background (`packaging/macos/dmg/background.svg`) to PNG at 1× and 2× (needs `make e2e-setup`) |
 | `make release-files` | Print the release file names; the website's download links are checked against them |
 | `make icons` | Redraw the app icon and regenerate the Windows resources (needs `make tools`) |
 

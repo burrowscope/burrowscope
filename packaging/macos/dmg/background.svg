@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400" viewBox="0 0 640 400">
+  <!-- SPDX-FileCopyrightText: 2026 HNY Labs LLC; SPDX-License-Identifier: FSL-1.1-ALv2 -->
+  <!-- The DMG window's background. Finder draws the icons on top: the app
+       at (160, 175) and Applications at (480, 175), 128 px (dmgbuild.py).
+       Render with `make dmg-background` after a change. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FBFCFC"/>
+      <stop offset="1" stop-color="#E9F1EF"/>
+    </linearGradient>
+    <marker id="head" viewBox="0 0 12 12" refX="6" refY="6" markerWidth="4.2" markerHeight="4.2" orient="auto-start-reverse">
+      <path d="M1.5 1.5 L10.5 6 L1.5 10.5 Z" fill="#0F766E" stroke="#0F766E" stroke-width="1.5" stroke-linejoin="round"/>
+    </marker>
+  </defs>
+  <rect width="640" height="400" fill="url(#bg)"/>
+  <path d="M 256 178 C 296 146, 344 146, 380 172" fill="none" stroke="#0F766E" stroke-width="6" stroke-linecap="round" marker-end="url(#head)"/>
+  <text x="320" y="318" text-anchor="middle" font-family="Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="15" font-weight="500" fill="#3F5552">Drag BurrowScope to Applications to install it</text>
+</svg>
