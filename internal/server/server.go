@@ -1190,10 +1190,15 @@ func fileName(inv *inventory.Inventory, what, ext string) string {
 	}
 	at := inv.Source.CollectedAt
 	if !at.IsZero() { // unknown stays 00010101-0000 rather than a time zone's offset from it
-		at = at.Local()
+		at = at.In(downloadZone)
 	}
 	return fmt.Sprintf("burrowscope-%s-%s-%s.%s", server, what, at.Format("20060102-1504"), ext)
 }
+
+// downloadZone is the time zone download names are in: the computer's.
+// A variable so a test can fix it without changing time.Local, which every
+// goroutine's time.Now reads (a race with any dial still running).
+var downloadZone = time.Local
 
 func attachment(w http.ResponseWriter, contentType, name string) {
 	w.Header().Set("Content-Type", contentType)

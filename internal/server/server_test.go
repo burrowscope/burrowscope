@@ -559,8 +559,8 @@ func TestSavedScanAgesAsOfCollection(t *testing.T) {
 // Download names carry the scan's time in local time, and a CSV of a view
 // missing datastores' files says it is partial; the view itself says why.
 func TestDownloadNamesAndPartialFiles(t *testing.T) {
-	defer func(l *time.Location) { time.Local = l }(time.Local)
-	time.Local = time.FixedZone("UTC-5", -5*60*60)
+	defer func(l *time.Location) { downloadZone = l }(downloadZone)
+	downloadZone = time.FixedZone("UTC-5", -5*60*60)
 	s := newTestServer(t)
 	scan := `{"schemaVersion":1,"source":{"kind":"live","server":"vc1","collectedAt":"2026-12-11T10:30:00Z"},` +
 		`"files":[{"datastore":"ds1","path":"a/a.vmdk","type":"Virtual disk"}],` +
