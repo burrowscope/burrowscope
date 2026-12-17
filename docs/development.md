@@ -59,13 +59,15 @@ Linux.
 - Windows builds from `make windows` are GUI programs (`-H windowsgui`), so
   no console opens. A plain `go build` on Windows still makes a console
   program, which is handy while developing.
-- macOS: `BurrowScope.app` has the `.icns`, and its launcher
-  (`packaging/macos/launcher.sh`) opens the real binary in Terminal, so the
-  private link and Ctrl+C still work. A local build isn't signed or
-  notarized: the first time, macOS refuses it; open **System Settings** →
-  **Privacy & Security** and choose **Open Anyway**. `Info.plist` gets a
-  numeric version (`1.2.3` from tag `v1.2.3`, else `0.0.0`), as macOS
-  requires.
+- macOS: `BurrowScope.app` has the `.icns`, and its executable is the
+  program itself (one Mach-O, signed and notarized as a whole). Opened
+  from Finder, with no terminal, it reopens itself in Terminal
+  (`open -a Terminal`), so the private link and Ctrl+C still work; run
+  with flags or from a terminal, it just runs. A local build isn't signed
+  or notarized: the first time, macOS refuses it; open **System
+  Settings** → **Privacy & Security** and choose **Open Anyway**.
+  `Info.plist` gets a numeric version (`1.2.3` from tag `v1.2.3`, else
+  `0.0.0`), as macOS requires.
 - Linux: `packaging/linux/` holds the `.desktop` file (it runs in a
   terminal) and the install steps.
 

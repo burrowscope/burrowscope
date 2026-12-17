@@ -115,10 +115,11 @@ jobs:
       - run: go test -count=1 ./...
 
   cross:
-    name: Release binaries
-    # Only for a release (a v* tag) or by hand: building and storing every
-    # platform's binaries on each push costs minutes and artifact storage.
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    name: Release binaries (unsigned)
+    # By hand only, to try a build: building and storing every platform's
+    # binaries on each push costs minutes and artifact storage. A v* tag
+    # runs the release job below instead.
+    if: github.event_name == 'workflow_dispatch'
     needs: [check]
     runs-on: ubuntu-26.04
     timeout-minutes: 15
@@ -141,3 +142,172 @@ jobs:
           path: dist/burrowscope-*
           if-no-files-found: error
           retention-days: 14
+
+  release:
+    name: Release (sign, notarize, upload)
+    # A vX.Y.Z tag, once every check passed: build, sign the Windows programs
+    # (Azure Artifact Signing) and the Mac apps (Developer ID, notarized and
+    # stapled), write SHA256SUMS, and upload to downloads.burrowscope.com
+    # under free/vX.Y.Z/ and free/latest/. A release candidate (vX.Y.Z-rc.N)
+    # does all of it but goes to free/vX.Y.Z-rc.N/ only, never latest/: a
+    # rehearsal to check the signed files before the real tag. The
+    # `release` environment only
+    # lets v* tags in, and holds everything this needs (hnylabs/infra
+    # burrowscope/release.tf; the Apple secrets by hand).
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [check, e2e, native]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    environment: release
+    permissions:
+      contents: read
+      id-token: write # GitHub's OIDC token, exchanged for an Azure one
+    concurrency:
+      group: release
+      cancel-in-progress: false
+    env:
+      JSIGN_VERSION: '7.7'
+      JSIGN_SHA256: 61045bff112a523422fc0a8aa90b45c3606666608ad07b180809adc25dea4db1
+      RCODESIGN_VERSION: '0.29.0'
+      RCODESIGN_SHA256: dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # full history so `git describe` stamps the version
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false # release binaries: no cache written by other jobs
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: The tag is a release version, and this commit's
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] || { echo "::error::$GITHUB_REF_NAME is not vX.Y.Z or vX.Y.Z-rc.N"; exit 1; }
+          test "$(git describe --tags --exact-match)" = "$GITHUB_REF_NAME"
+      - name: make cross
+        run: make cross
+      - name: The signing tools, checked against pinned checksums
+        run: |
+          mkdir -p "$RUNNER_TEMP/tools"
+          cd "$RUNNER_TEMP/tools"
+          curl -fsSLo jsign.jar "https://github.com/ebourg/jsign/releases/download/$JSIGN_VERSION/jsign-$JSIGN_VERSION.jar"
+          echo "$JSIGN_SHA256  jsign.jar" | sha256sum -c -
+          rc=apple-codesign-$RCODESIGN_VERSION-x86_64-unknown-linux-musl
+          curl -fsSLo rcodesign.tar.gz "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F$RCODESIGN_VERSION/$rc.tar.gz"
+          echo "$RCODESIGN_SHA256  rcodesign.tar.gz" | sha256sum -c -
+          tar -xzf rcodesign.tar.gz --strip-components=1 "$rc/rcodesign"
+          ./rcodesign --version
+      - name: Sign the Windows programs (Azure Artifact Signing)
+        env:
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          SIGNING_ENDPOINT: ${{ vars.SIGNING_ENDPOINT }}
+          SIGNING_ACCOUNT: ${{ vars.SIGNING_ACCOUNT }}
+          SIGNING_PROFILE: ${{ vars.SIGNING_PROFILE }}
+        run: |
+          umask 077
+          token_file="$RUNNER_TEMP/azure-token"
+          trap 'rm -f "$token_file"' EXIT
+          # GitHub's OIDC token for this tag's `release` environment, which
+          # Azure trusts (codesigning/release.tf), exchanged for a token
+          # to Artifact Signing: no client secret anywhere.
+          oidc=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=api://AzureADTokenExchange" | jq -er .value)
+          echo "::add-mask::$oidc"
+          curl -fsS "https://login.microsoftonline.com/$AZURE_TENANT_ID/oauth2/v2.0/token" \
+            --data-urlencode "client_id=$AZURE_CLIENT_ID" \
+            --data-urlencode "scope=https://codesigning.azure.net/.default" \
+            --data-urlencode "grant_type=client_credentials" \
+            --data-urlencode "client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer" \
+            --data-urlencode "client_assertion=$oidc" | jq -er .access_token > "$token_file"
+          echo "::add-mask::$(cat "$token_file")"
+          for exe in dist/burrowscope-windows-*.exe; do
+            java -jar "$RUNNER_TEMP/tools/jsign.jar" --storetype TRUSTEDSIGNING \
+              --keystore "$SIGNING_ENDPOINT" --storepass "file:$token_file" \
+              --alias "$SIGNING_ACCOUNT/$SIGNING_PROFILE" "$exe"
+          done
+      - name: Sign, notarize and staple the Mac apps (Developer ID)
+        env:
+          APPLE_P12_BASE64: ${{ secrets.APPLE_P12_BASE64 }}
+          APPLE_P12_PASSWORD: ${{ secrets.APPLE_P12_PASSWORD }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          umask 077
+          keys="$RUNNER_TEMP/apple"
+          mkdir -p "$keys"
+          trap 'rm -rf "$keys"' EXIT
+          printf '%s' "$APPLE_P12_BASE64" | base64 -d > "$keys/developer-id.p12"
+          printf '%s' "$APPLE_P12_PASSWORD" > "$keys/p12-password"
+          printf '%s\n' "$ASC_KEY_P8" > "$keys/AuthKey.p8"
+          rc="$RUNNER_TEMP/tools/rcodesign"
+          "$rc" encode-app-store-connect-api-key -o "$keys/api-key.json" "$ASC_ISSUER_ID" "$ASC_KEY_ID" "$keys/AuthKey.p8"
+          for arch in amd64 arm64; do
+            zip="dist/burrowscope-darwin-$arch-app.zip"
+            work="$RUNNER_TEMP/mac-$arch"
+            rm -rf "$work"
+            mkdir -p "$work"
+            unzip -q "$zip" -d "$work"
+            # The executable is the Go program itself (one Mach-O), with the
+            # hardened runtime notarization requires.
+            "$rc" sign --p12-file "$keys/developer-id.p12" --p12-password-file "$keys/p12-password" \
+              --code-signature-flags runtime "$work/BurrowScope.app"
+            (cd "$work" && zip -qry notarize.zip BurrowScope.app)
+            "$rc" notary-submit --api-key-file "$keys/api-key.json" --wait "$work/notarize.zip"
+            # A zip can't hold a ticket: staple the app, then zip it again,
+            # so it opens offline too.
+            "$rc" staple "$work/BurrowScope.app"
+            rm -f "$zip"
+            (cd "$work" && zip -qry "$GITHUB_WORKSPACE/$zip" BurrowScope.app)
+          done
+      - name: SHA256SUMS
+        run: |
+          read -ra files <<< "$(make -s release-files)"
+          cd dist
+          sha256sum "${files[@]}" > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: burrowscope-${{ github.ref_name }}
+          path: |
+            dist/burrowscope-*.zip
+            dist/burrowscope-*.exe
+            dist/burrowscope-*.tar.gz
+            dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 90
+      - name: Upload to downloads.burrowscope.com (R2)
+        env:
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+        run: |
+          umask 077
+          auth="$RUNNER_TEMP/r2.curlrc"
+          trap 'rm -f "$auth"' EXIT
+          printf 'user = "%s:%s"\n' "$R2_ACCESS_KEY_ID" "$R2_SECRET_ACCESS_KEY" > "$auth"
+          put() { # file, key, cache-control
+            case "$1" in
+              *.zip) type=application/zip ;;
+              *.tar.gz) type=application/gzip ;;
+              *.exe) type=application/vnd.microsoft.portable-executable ;;
+              *) type="text/plain; charset=utf-8" ;;
+            esac
+            curl -fsS -K "$auth" --aws-sigv4 "aws:amz:auto:s3" -o /dev/null \
+              -H "Content-Type: $type" -H "Cache-Control: $3" \
+              -T "dist/$1" "$R2_ENDPOINT/$R2_BUCKET/$2"
+            echo "uploaded $2"
+          }
+          # SHA256SUMS last, so latest/ never lists a file not there yet.
+          files="$(make -s release-files) SHA256SUMS"
+          for f in $files; do put "$f" "free/$GITHUB_REF_NAME/$f" "public, max-age=31536000, immutable"; done
+          if [[ "$GITHUB_REF_NAME" == *-rc.* ]]; then
+            echo "A release candidate: not published as latest."
+            exit 0
+          fi
+          for f in $files; do put "$f" "free/latest/$f" "public, max-age=300"; done

@@ -145,9 +145,8 @@ endef
 define mac_app
 	rm -rf $(DIST)/pkg/darwin-$(1)
 	mkdir -p $(DIST)/pkg/darwin-$(1)/BurrowScope.app/Contents/MacOS $(DIST)/pkg/darwin-$(1)/BurrowScope.app/Contents/Resources
-	cp $(DIST)/$(BINARY)-darwin-$(1) $(DIST)/pkg/darwin-$(1)/BurrowScope.app/Contents/Resources/$(BINARY)
+	install -m755 $(DIST)/$(BINARY)-darwin-$(1) $(DIST)/pkg/darwin-$(1)/BurrowScope.app/Contents/MacOS/BurrowScope
 	cp assets/icon/burrowscope.icns $(DIST)/pkg/darwin-$(1)/BurrowScope.app/Contents/Resources/
-	install -m755 packaging/macos/launcher.sh $(DIST)/pkg/darwin-$(1)/BurrowScope.app/Contents/MacOS/BurrowScope
 	sed -e 's/@VERSION@/$(MAC_VERSION)/g' -e 's/@NAME@/BurrowScope/g' -e 's/@BUNDLE_ID@/net.hnylabs.burrowscope/g' packaging/macos/Info.plist > $(DIST)/pkg/darwin-$(1)/BurrowScope.app/Contents/Info.plist
 	rm -f $(DIST)/burrowscope-darwin-$(1)-app.zip
 	cd $(DIST)/pkg/darwin-$(1) && zip -qry ../../burrowscope-darwin-$(1)-app.zip BurrowScope.app

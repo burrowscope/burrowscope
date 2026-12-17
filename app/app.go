@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -58,12 +59,24 @@ var openBrowser = browser.Open
 // and returns the exit code.
 func Main(ed edition.Edition) int {
 	hasConsole := attachConsole()
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	if cmd, ok := command(ed, os.Args[1:]); ok {
-		defer stop()
-		return runCommand(ctx, cmd, os.Args[2:], os.Stdout, os.Stderr)
+	args := os.Args[1:]
+	if runtime.GOOS == "darwin" {
+		args = withoutPSN(args)
 	}
-	err := run(ctx, ed, os.Args[1:], os.Stdout, os.Stderr, hasConsole)
+	// Opened from Finder: run again in Terminal, which this run hands over to.
+	if reopened, err := reopenInTerminal(runtime.GOOS, args); reopened {
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "burrowscope: opening Terminal:", err)
+			return 1
+		}
+		return 0
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	if cmd, ok := command(ed, args); ok {
+		defer stop()
+		return runCommand(ctx, cmd, args[1:], os.Stdout, os.Stderr)
+	}
+	err := run(ctx, ed, args, os.Stdout, os.Stderr, hasConsole)
 	stop()
 	if err != nil {
 		if !hasConsole {
