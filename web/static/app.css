@@ -63,6 +63,10 @@ h2 { margin: 0; font-size: 15px; font-weight: 600; }
 h3 { margin: 0; font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
 p { margin: 0; }
 button, input { font: inherit; color: inherit; }
+/* Panels, tiles and bars that are buttons: no native button look. On macOS,
+   Safari otherwise lays a button's contents out shrink-to-fit, so a bar
+   inside one collapsed to dots and the host tiles to their numbers. */
+.kpi, .heat-host, button.hbar { appearance: none; -webkit-appearance: none; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .mono { font-family: var(--mono); font-size: 0.93em; }
@@ -250,7 +254,7 @@ button, input { font: inherit; color: inherit; }
 .chip { min-height: 32px; padding: 0 12px; border: 1px solid var(--control-line); border-radius: 999px; background: var(--surface); color: var(--muted); font-size: 13px; font-weight: 500; cursor: pointer; }
 .chip[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--link); color: var(--ink); }
 .st-ok { --c: var(--st-ok); } .st-warn { --c: var(--st-warn); } .st-crit { --c: var(--st-crit); } .st-info { --c: var(--dot-info); } .st-seq { --c: var(--seq); }
-.kpi .split-bar { margin-top: 6px; }
+.kpi .split-bar { margin-top: 6px; width: 100%; }
 .split-bar { display: flex; gap: 2px; height: 6px; }
 .split-bar.is-tall { height: 40px; }
 .split-part { flex: 1 1 0; min-width: 4px; border-radius: 2px; background: var(--c); display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 600; color: var(--surface); }
@@ -268,9 +272,9 @@ button, input { font: inherit; color: inherit; }
 .g-state { padding: 0 6px; border: 1px solid var(--c); border-radius: 999px; font-size: 11px; font-weight: 600; color: var(--ink); }
 .heat { display: grid; grid-template-columns: repeat(auto-fill, minmax(46px, 1fr)); gap: 6px 4px; }
 .heat-host { display: flex; flex-direction: column; gap: 2px; padding: 0; border: 0; background: none; cursor: pointer; min-width: 0; }
-.heat-v { display: flex; align-items: center; justify-content: center; height: 24px; border-radius: 3px; background: var(--line-soft); color: var(--ink); font: 500 11px var(--mono); }
+.heat-v { width: 100%; display: flex; align-items: center; justify-content: center; height: 24px; border-radius: 3px; background: var(--line-soft); color: var(--ink); font: 500 11px var(--mono); }
 .heat-v.is-dark { color: var(--on-seq); }
-.heat-name { font: 10.5px var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; }
+.heat-name { width: 100%; font: 10.5px var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; }
 .heat-host:hover .heat-name { color: var(--ink); }
 .heat-key { display: flex; align-items: center; gap: 10px; }
 .heat-scale { flex: 0 1 160px; height: 8px; border-radius: 2px; background: linear-gradient(90deg, color-mix(in oklab, var(--seq) 8%, var(--surface)), color-mix(in oklab, var(--seq) 62%, var(--surface)) 75%, color-mix(in oklab, var(--seq) 92%, var(--surface)) 75%, var(--seq)); }
