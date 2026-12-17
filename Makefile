@@ -141,8 +141,10 @@ define linux_pkg
 	tar -C $(DIST)/pkg -czf $(DIST)/burrowscope-linux-$(1).tar.gz burrowscope-linux-$(1)
 endef
 
-# $(call mac_app,GOARCH) wraps the binary in BurrowScope.app (icon, and a
-# launcher that runs it in Terminal) as dist/burrowscope-darwin-GOARCH-app.zip.
+# $(call mac_app,GOARCH) wraps the binary in BurrowScope.app (icon; the
+# binary is the app's executable and reopens itself in Terminal when opened
+# from Finder) as dist/burrowscope-darwin-GOARCH-app.zip, for trying a
+# build; releases ship the .dmg (make dmg).
 define mac_app
 	rm -rf $(DIST)/pkg/darwin-$(1)
 	mkdir -p $(DIST)/pkg/darwin-$(1)/BurrowScope.app/Contents/MacOS $(DIST)/pkg/darwin-$(1)/BurrowScope.app/Contents/Resources
