@@ -37,6 +37,9 @@ func NewToken() string {
 // launcher arguments are visible to other users (ps, /proc/<pid>/cmdline).
 // The code is single-use and short-lived: if it is redeemed twice, someone
 // raced the user for it, so the token is rotated, which revokes whoever won.
+// That happens once: later redemptions are refused without rotating again,
+// so replaying the code can't keep revoking the user or flood them with
+// notices.
 type auth struct {
 	mu        sync.Mutex
 	token     string
@@ -44,6 +47,7 @@ type auth struct {
 	bootUntil time.Time
 	bootUsed  bool
 	bootLate  bool // OnBootExpired already called
+	rotated   bool // a reuse already rotated the token
 	onRotate  func(token string)
 	onLate    func()
 }
@@ -81,7 +85,12 @@ func (a *auth) redeem(code string, now time.Time) (string, error) {
 		}
 		return "", errBootExpired
 	}
+	if a.bootUsed && a.rotated {
+		a.mu.Unlock()
+		return "", errBootReused
+	}
 	if a.bootUsed {
+		a.rotated = true
 		a.token = NewToken()
 		token, notify := a.token, a.onRotate
 		a.mu.Unlock()

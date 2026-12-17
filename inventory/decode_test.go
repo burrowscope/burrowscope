@@ -227,6 +227,12 @@ func TestDecodeRefusesARepeatedList(t *testing.T) {
 	for _, s := range []string{
 		`{"schemaVersion":1,"files":[{}],"files":[{}]}`,
 		`{"schemaVersion":1,"vms":[],"VMs":[]}`,
+		// encoding/json's case folding matches "ſ" (long s) to "s" and
+		// "K" (Kelvin) to "k": the same list under another spelling.
+		`{"schemaVersion":1,"files":[{}],"fileſ":[{}]}`,
+		`{"schemaVersion":1,"ſources":[],"sources":[]}`,
+		`{"schemaVersion":1,"licenses":[],"licenses":[]}`,
+		`{"schemaVersion":1,"dvSwitches":[],"dvSwitcheſ":[]}`,
 	} {
 		if _, err := inventory.Decode(strings.NewReader(s)); !errors.Is(err, inventory.ErrTooLarge) {
 			t.Errorf("%s: %v", s, err)

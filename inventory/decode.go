@@ -23,9 +23,20 @@ const MaxNested = 5_000_000
 // one value, however large the file.
 const maxValueBytes = 16 << 20
 
-// lists are the scan's object lists, lower case, as the keys are matched.
-var lists = map[string]bool{"vms": true, "hosts": true, "clusters": true, "sources": true, "resourcepools": true,
-	"datastores": true, "dvswitches": true, "dvportgroups": true, "licenses": true, "files": true, "filesunlisted": true}
+// lists are the scan's object lists.
+var lists = []string{"vms", "hosts", "clusters", "sources", "resourcePools",
+	"datastores", "dvSwitches", "dvPortGroups", "licenses", "files", "filesUnlisted"}
+
+// listOf is the list a key names, matched as encoding/json and object
+// match keys (strings.EqualFold, so "fileſ" is "files"), or "".
+func listOf(key string) string {
+	for _, l := range lists {
+		if strings.EqualFold(key, l) {
+			return l
+		}
+	}
+	return ""
+}
 
 // maxMembers bounds the members of a scan's top-level object, a few times
 // the ~20 it has. Each member that isn't a list is decoded on its own, so
@@ -129,13 +140,14 @@ func (d *decoder) object(inv *Inventory) error {
 			return err
 		}
 		key, _ := tok.(string) // always a string inside an object
-		if lists[strings.ToLower(key)] {
-			// A list given twice would be read again in full each time:
-			// 64 times the caps' worth of work.
-			if listSeen[strings.ToLower(key)] {
+		if l := listOf(key); l != "" {
+			// A list given twice, under any spelling that matches it, would
+			// be read again in full each time: 64 times the caps' worth of
+			// work.
+			if listSeen[l] {
 				return ErrTooLarge
 			}
-			listSeen[strings.ToLower(key)] = true
+			listSeen[l] = true
 		}
 		// encoding/json matches keys case-insensitively, so this does too.
 		is := func(name string) bool { return strings.EqualFold(key, name) }

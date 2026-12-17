@@ -393,6 +393,19 @@ func TestBootCodeIsSingleUseAndRotatesOnReuse(t *testing.T) {
 	if rec.Code != http.StatusUnauthorized {
 		t.Errorf("old token after rotation: %d, want 401", rec.Code)
 	}
+	// Further redemptions are refused too, but rotate (and notify, which is
+	// a message box in the Windows app) only once: a local user replaying
+	// the code can't flood the screen or keep revoking the user's session.
+	rotations := 0
+	s.auth.onRotate = func(string) { rotations++ }
+	for range 50 {
+		if w := redeem(t, s, s.BootCode()); w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), "already used") {
+			t.Fatalf("later redeem: %d %s", w.Code, w.Body.String())
+		}
+	}
+	if rotations != 0 || s.Token() != rotated {
+		t.Errorf("later redemptions rotated %d times (token %q, want %q)", rotations, s.Token(), rotated)
+	}
 }
 
 func TestBootCodeExpires(t *testing.T) {

@@ -5,7 +5,6 @@ package report
 
 import (
 	"math"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -113,25 +112,26 @@ func newIndex(inv *inventory.Inventory, now time.Time) *index {
 		pg := &inv.DVPortGroups[i]
 		ix.pgsBySw[pg.Switch] = append(ix.pgsBySw[pg.Switch], pg)
 	}
-	// A datastore lists its hosts by name; they are in its own vCenter.
-	clustersOf := map[[2]string][]clusterKey{} // origin, host name -> clusters with a host of that name
-	for cl, hosts := range ix.hostsByCl {
-		for _, h := range hosts {
-			k := [2]string{h.Origin, h.Name}
-			if !slices.Contains(clustersOf[k], cl) {
-				clustersOf[k] = append(clustersOf[k], cl)
-			}
+	// A datastore lists its hosts by name; they are in its own vCenter. A
+	// host name is unique in a vCenter, so it stands for one cluster: the
+	// first host of that name, in scan order. Letting a repeated name stand
+	// for every cluster with such a host would make this index datastores ×
+	// clusters, which a crafted scan of a few MB turns into gigabytes.
+	clusterOf := map[[2]string]clusterKey{} // origin, host name -> its cluster
+	for i := range inv.Hosts {
+		h := &inv.Hosts[i]
+		k := [2]string{h.Origin, h.Name}
+		if _, ok := clusterOf[k]; !ok {
+			clusterOf[k] = hostClusterKey(h)
 		}
 	}
 	for i := range inv.Datastores {
 		ds := &inv.Datastores[i]
 		seen := map[clusterKey]bool{}
 		for _, name := range ds.Hosts {
-			for _, cl := range clustersOf[[2]string{ds.Origin, name}] {
-				if !seen[cl] {
-					seen[cl] = true
-					ix.dsByCl[cl] = append(ix.dsByCl[cl], ds)
-				}
+			if cl, ok := clusterOf[[2]string{ds.Origin, name}]; ok && !seen[cl] {
+				seen[cl] = true
+				ix.dsByCl[cl] = append(ix.dsByCl[cl], ds)
 			}
 		}
 	}

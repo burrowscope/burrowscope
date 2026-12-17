@@ -86,6 +86,9 @@ when it is served on the same port later.
   - If the code is redeemed a **second** time within those 2 minutes,
     someone raced you for it. The token is rotated, which revokes whoever
     got it. An error is logged, and a fresh link is printed in the terminal.
+    That happens once per code: later redemptions are refused without
+    rotating again, so replaying the code can't keep revoking your session
+    or (in the Windows app) open a message box each time.
     After 2 minutes the code is simply expired. It may still be visible on
     the browser's command line, but it can't revoke your session.
   - If the code expires before any browser used it (a browser that took
@@ -201,7 +204,8 @@ is accepted. XLSX is already a zip and isn't compressed again.
 - The scan object may have at most 64 members (it has ~20): each member
   that isn't a list is decoded on its own, so millions of tiny repeated
   or unknown members would otherwise cost minutes of CPU. A list given
-  twice is refused too (each would be read in full).
+  twice is refused too (each would be read in full), under any spelling
+  `encoding/json` would match to it (case, and folds such as `ſ` for `s`).
 - Accepted: strings cost what they take in the file, so a 2 GiB scan
   holds ~2 GiB of text, and two imports may run at once. In the free
   edition that is the user's own file; a shared network-mode server may
@@ -219,7 +223,11 @@ is accepted. XLSX is already a zip and isn't compressed again.
 - Report building is linear in the size of the scan. Cross-references
   (files per datastore, port groups per switch, VMs and datastores per
   cluster) are indexed once, so a crafted file can't make it multiply two
-  large lists. A test builds a 20,000-object inventory with 200,000 files
+  large lists. A datastore names its hosts, and a host name stands for one
+  cluster (the first host of that name in its vCenter, as names are unique
+  there): thousands of same-named hosts in thousands of clusters can't make
+  the datastores-per-cluster index datastores × clusters (a 774 KB file
+  once took 790 MB and 21 s; now 41 MB and 35 ms). A test builds a 20,000-object inventory with 200,000 files
   in about 2 s. Overview findings are grouped with a set per rule, and a
   test builds 200,000 VMs that all raise the same finding.
 - Row details are built only when a row is opened, so a view sends cells

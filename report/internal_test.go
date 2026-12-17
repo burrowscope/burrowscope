@@ -4,6 +4,7 @@
 package report
 
 import (
+	"strconv"
 	"testing"
 	"time"
 
@@ -55,5 +56,32 @@ func TestDateCellKeepsItsZoneOffset(t *testing.T) {
 	c := dateCell(at)
 	if c.Text != "2026-12-14" || c.Unit != UnitDate || c.Num == nil || *c.Num != float64(at.Unix()) || c.Offset != -5*3600 {
 		t.Errorf("dateCell = %+v (num %v)", c, c.Num)
+	}
+}
+
+// A crafted scan gives thousands of hosts one name, each in its own
+// cluster, and lists that name on every datastore. A host name is unique
+// in a vCenter, so the name stands for one cluster (the first in scan
+// order): the datastore index stays the size of the datastores' host
+// lists, not datastores × clusters (which ran a 2 MB file out of memory).
+func TestDatastoresPerClusterDontMultiply(t *testing.T) {
+	const hosts, datastores = 2000, 500
+	inv := &inventory.Inventory{}
+	for i := range hosts {
+		inv.Hosts = append(inv.Hosts, inventory.Host{Name: "x", ClusterMoRef: "domain-c" + strconv.Itoa(i)})
+	}
+	for range datastores {
+		inv.Datastores = append(inv.Datastores, inventory.Datastore{Hosts: []string{"x", "x", "x"}})
+	}
+	ix := newIndex(inv, time.Now())
+	total := 0
+	for _, dss := range ix.dsByCl {
+		total += len(dss)
+	}
+	if total != datastores {
+		t.Fatalf("datastore index has %d entries, want %d (one cluster per host name)", total, datastores)
+	}
+	if got := len(ix.dsByCl[hostClusterKey(&inv.Hosts[0])]); got != datastores {
+		t.Fatalf("the first host's cluster has %d datastores, want %d", got, datastores)
 	}
 }
