@@ -25,7 +25,7 @@ with an older Go cannot load Go 1.27 code.
 | `make demo-serve` | Build the demo site and serve it at `http://127.0.0.1:7650/`. Browsers won't run it from `file://` |
 | `make check` | `fmt-check vet js-check lint sec vuln test` — run before every commit |
 | `make linux` | `dist/burrowscope-linux-amd64`, `-linux-arm64`, plus `burrowscope-linux-<arch>.tar.gz` (binary, `.desktop` launcher, icons, `INSTALL.txt`) |
-| `make mac` | `dist/burrowscope-darwin-amd64` (Intel), `-darwin-arm64` (Apple silicon), plus `burrowscope-darwin-<arch>-app.zip` (`BurrowScope.app`) |
+| `make mac` | `dist/burrowscope-darwin-amd64` (Intel), `-darwin-arm64` (Apple silicon), plus `burrowscope-darwin-<arch>-app.zip` (`BurrowScope.app`, for trying a build; releases ship the `.dmg`) |
 | `make windows` | `dist/burrowscope-windows-amd64.exe`, `-windows-arm64.exe`, with the icon embedded |
 | `make cross` | All of the above |
 | `make dmg` | macOS only, after `make mac`: `dist/burrowscope-darwin-<arch>.dmg`, the drag-to-Applications installer (dmgbuild, pinned by hash in a venv in `bin/`; needs Python 3.11+, e.g. `brew install python`, or `DMG_PYTHON=`) |

@@ -119,9 +119,10 @@ define cross_build
 	GOOS=$(1) GOARCH=$(2) go build -trimpath -ldflags '$(LDFLAGS)$(if $(filter windows,$(1)), -H=windowsgui)' -o $(DIST)/$(BINARY)-$(1)-$(2)$(if $(filter windows,$(1)),.exe) ./cmd/$(BINARY)
 endef
 
-# The release files `make cross` builds, as the website's download links
-# name them (burrowscope-site tools/mksite checks it against this list).
-RELEASE_FILES := $(foreach a,amd64 arm64,$(BINARY)-darwin-$(a)-app.zip $(BINARY)-windows-$(a).exe $(BINARY)-linux-$(a).tar.gz)
+# The release files, as the website's download links name them
+# (burrowscope-site tools/mksite checks it against this list). `make cross`
+# builds all but the Mac .dmg installers, which `make dmg` makes on macOS.
+RELEASE_FILES := $(foreach a,amd64 arm64,$(BINARY)-darwin-$(a).dmg $(BINARY)-windows-$(a).exe $(BINARY)-linux-$(a).tar.gz)
 
 # macOS wants a numeric x.y[.z] bundle version: the tag's (v1.2.3-4-gabc
 # gives 1.2.3), or 0.0.0 for an untagged build such as c577c0f-dirty.
@@ -169,7 +170,7 @@ windows: ## Build Windows binaries (amd64, arm64) into ./dist
 	$(call cross_build,windows,arm64)
 
 cross: linux mac windows ## Build for Linux, macOS and Windows
-	@cd $(DIST) && ls $(RELEASE_FILES) >/dev/null
+	@cd $(DIST) && ls $(filter-out %.dmg,$(RELEASE_FILES)) >/dev/null
 
 release-files: ## Print the release file names (what the website links to)
 	@echo $(RELEASE_FILES)
@@ -191,17 +192,17 @@ $(DMG_VENV)/bin/dmgbuild: packaging/macos/dmg/requirements.txt
 	$(DMG_VENV)/bin/pip install -q --require-hashes --no-deps -r packaging/macos/dmg/requirements.txt
 
 # $(call dmg,GOARCH) makes dist/burrowscope-darwin-GOARCH.dmg from the app
-# `make mac` left in dist/pkg (DMG_APP_DIR to use another, e.g. signed, copy).
+# `make mac` left in dist/pkg (the release job signs it there first).
 define dmg
 	rm -f $(DIST)/$(BINARY)-darwin-$(1).dmg
 	$(DMG_VENV)/bin/dmgbuild -s packaging/macos/dmg/dmgbuild.py \
-		-D app=$(or $(DMG_APP_DIR),$(DIST)/pkg/darwin-$(1))/BurrowScope.app \
+		-D app=$(DIST)/pkg/darwin-$(1)/BurrowScope.app \
 		-D icon=assets/icon/burrowscope.icns -D background=packaging/macos/dmg/background.png \
 		BurrowScope $(DIST)/$(BINARY)-darwin-$(1).dmg
 endef
 
 dmg: $(DMG_VENV)/bin/dmgbuild ## macOS only: the drag-to-Applications .dmg installers into ./dist (after make mac)
-	@test -d $(or $(DMG_APP_DIR),$(DIST)/pkg/darwin-arm64)/BurrowScope.app || { echo "run make mac first"; exit 1; }
+	@test -d $(DIST)/pkg/darwin-arm64/BurrowScope.app || { echo "run make mac first"; exit 1; }
 	$(call dmg,amd64)
 	$(call dmg,arm64)
 

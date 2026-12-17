@@ -143,33 +143,33 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # A release: a vX.Y.Z tag, once every check passed. Three jobs, all in
+  # the `release` environment, which only lets v* tags in and holds what
+  # they need (hnylabs/infra burrowscope/release.tf; the Apple secrets by
+  # hand):
+  #   release          Linux: build; sign the Windows programs (Azure
+  #                    Artifact Signing); the Linux and Windows files.
+  #   release-mac      macOS: the apps signed (Developer ID), notarized and
+  #                    stapled, then the .dmg installers, signed, notarized
+  #                    and stapled too.
+  #   release-publish  SHA256SUMS, then downloads.burrowscope.com under
+  #                    free/vX.Y.Z/ and free/latest/.
+  # A release candidate (vX.Y.Z-rc.N) does all of it but goes to
+  # free/vX.Y.Z-rc.N/ only, never latest/: a rehearsal to check the signed
+  # files before the real tag.
   release:
-    name: Release (sign, notarize, upload)
-    # A vX.Y.Z tag, once every check passed: build, sign the Windows programs
-    # (Azure Artifact Signing) and the Mac apps (Developer ID, notarized and
-    # stapled), write SHA256SUMS, and upload to downloads.burrowscope.com
-    # under free/vX.Y.Z/ and free/latest/. A release candidate (vX.Y.Z-rc.N)
-    # does all of it but goes to free/vX.Y.Z-rc.N/ only, never latest/: a
-    # rehearsal to check the signed files before the real tag. The
-    # `release` environment only
-    # lets v* tags in, and holds everything this needs (hnylabs/infra
-    # burrowscope/release.tf; the Apple secrets by hand).
+    name: Release (Linux, Windows)
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [check, e2e, native]
     runs-on: ubuntu-26.04
-    timeout-minutes: 60
+    timeout-minutes: 30
     environment: release
     permissions:
       contents: read
       id-token: write # GitHub's OIDC token, exchanged for an Azure one
-    concurrency:
-      group: release
-      cancel-in-progress: false
     env:
       JSIGN_VERSION: '7.7'
       JSIGN_SHA256: 61045bff112a523422fc0a8aa90b45c3606666608ad07b180809adc25dea4db1
-      RCODESIGN_VERSION: '0.29.0'
-      RCODESIGN_SHA256: dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -187,19 +187,13 @@ jobs:
         run: |
           [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] || { echo "::error::$GITHUB_REF_NAME is not vX.Y.Z or vX.Y.Z-rc.N"; exit 1; }
           test "$(git describe --tags --exact-match)" = "$GITHUB_REF_NAME"
-      - name: make cross
-        run: make cross
-      - name: The signing tools, checked against pinned checksums
+      - name: Build (Linux, Windows)
+        run: make linux windows
+      - name: jsign, checked against its pinned checksum
         run: |
           mkdir -p "$RUNNER_TEMP/tools"
-          cd "$RUNNER_TEMP/tools"
-          curl -fsSLo jsign.jar "https://github.com/ebourg/jsign/releases/download/$JSIGN_VERSION/jsign-$JSIGN_VERSION.jar"
-          echo "$JSIGN_SHA256  jsign.jar" | sha256sum -c -
-          rc=apple-codesign-$RCODESIGN_VERSION-x86_64-unknown-linux-musl
-          curl -fsSLo rcodesign.tar.gz "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F$RCODESIGN_VERSION/$rc.tar.gz"
-          echo "$RCODESIGN_SHA256  rcodesign.tar.gz" | sha256sum -c -
-          tar -xzf rcodesign.tar.gz --strip-components=1 "$rc/rcodesign"
-          ./rcodesign --version
+          curl -fsSLo "$RUNNER_TEMP/tools/jsign.jar" "https://github.com/ebourg/jsign/releases/download/$JSIGN_VERSION/jsign-$JSIGN_VERSION.jar"
+          echo "$JSIGN_SHA256  $RUNNER_TEMP/tools/jsign.jar" | sha256sum -c -
       - name: Sign the Windows programs (Azure Artifact Signing)
         env:
           AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
@@ -229,7 +223,54 @@ jobs:
               --keystore "$SIGNING_ENDPOINT" --storepass "file:$token_file" \
               --alias "$SIGNING_ACCOUNT/$SIGNING_PROFILE" "$exe"
           done
-      - name: Sign, notarize and staple the Mac apps (Developer ID)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-linux-windows
+          path: |
+            dist/burrowscope-windows-*.exe
+            dist/burrowscope-linux-*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  release-mac:
+    name: Release (macOS .dmg)
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [check, e2e, native]
+    # macOS minutes count ten times; this runs for releases only.
+    runs-on: macos-26
+    timeout-minutes: 60
+    environment: release
+    permissions:
+      contents: read
+    env:
+      RCODESIGN_VERSION: '0.29.0'
+      RCODESIGN_SHA256: d98372d5524226ccf9dc0eda03d4e4f5826182dabb2fc3f2bd303ed9113a748d
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # full history so `git describe` stamps the version
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13' # dmgbuild needs 3.11+
+      - name: The tag is this commit's
+        run: test "$(git describe --tags --exact-match)" = "$GITHUB_REF_NAME"
+      - name: Build the apps
+        run: make mac
+      - name: rcodesign, checked against its pinned checksum
+        run: |
+          mkdir -p "$RUNNER_TEMP/tools"
+          cd "$RUNNER_TEMP/tools"
+          rc=apple-codesign-$RCODESIGN_VERSION-macos-universal
+          curl -fsSLo rcodesign.tar.gz "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F$RCODESIGN_VERSION/$rc.tar.gz"
+          echo "$RCODESIGN_SHA256  rcodesign.tar.gz" | shasum -a 256 -c -
+          tar -xzf rcodesign.tar.gz --strip-components=1 "$rc/rcodesign"
+          ./rcodesign --version
+      - name: Sign, notarize and staple the apps, then the .dmg installers
         env:
           APPLE_P12_BASE64: ${{ secrets.APPLE_P12_BASE64 }}
           APPLE_P12_PASSWORD: ${{ secrets.APPLE_P12_PASSWORD }}
@@ -241,40 +282,86 @@ jobs:
           keys="$RUNNER_TEMP/apple"
           mkdir -p "$keys"
           trap 'rm -rf "$keys"' EXIT
-          printf '%s' "$APPLE_P12_BASE64" | base64 -d > "$keys/developer-id.p12"
+          printf '%s' "$APPLE_P12_BASE64" | base64 -D > "$keys/developer-id.p12"
           printf '%s' "$APPLE_P12_PASSWORD" > "$keys/p12-password"
           printf '%s\n' "$ASC_KEY_P8" > "$keys/AuthKey.p8"
           rc="$RUNNER_TEMP/tools/rcodesign"
           "$rc" encode-app-store-connect-api-key -o "$keys/api-key.json" "$ASC_ISSUER_ID" "$ASC_KEY_ID" "$keys/AuthKey.p8"
+          sign() { "$rc" sign --p12-file "$keys/developer-id.p12" --p12-password-file "$keys/p12-password" "$@"; }
+          # The apps where `make mac` left them: the executable is the Go
+          # program itself (one Mach-O), with the hardened runtime that
+          # notarization requires. Notarized, then the ticket stapled to
+          # the app, so the app opens offline once copied out of the .dmg.
           for arch in amd64 arm64; do
-            zip="dist/burrowscope-darwin-$arch-app.zip"
-            work="$RUNNER_TEMP/mac-$arch"
-            rm -rf "$work"
-            mkdir -p "$work"
-            unzip -q "$zip" -d "$work"
-            # The executable is the Go program itself (one Mach-O), with the
-            # hardened runtime notarization requires.
-            "$rc" sign --p12-file "$keys/developer-id.p12" --p12-password-file "$keys/p12-password" \
-              --code-signature-flags runtime "$work/BurrowScope.app"
-            (cd "$work" && zip -qry notarize.zip BurrowScope.app)
-            "$rc" notary-submit --api-key-file "$keys/api-key.json" --wait "$work/notarize.zip"
-            # A zip can't hold a ticket: staple the app, then zip it again,
-            # so it opens offline too.
-            "$rc" staple "$work/BurrowScope.app"
-            rm -f "$zip"
-            (cd "$work" && zip -qry "$GITHUB_WORKSPACE/$zip" BurrowScope.app)
+            app="dist/pkg/darwin-$arch/BurrowScope.app"
+            sign --code-signature-flags runtime "$app"
+            ditto -c -k --keepParent "$app" "$RUNNER_TEMP/notarize-$arch.zip"
+            "$rc" notary-submit --api-key-file "$keys/api-key.json" --wait "$RUNNER_TEMP/notarize-$arch.zip"
+            "$rc" staple "$app"
           done
-      - name: SHA256SUMS
+          # The drag-to-Applications installers from the signed apps, then
+          # each .dmg signed, notarized and stapled itself.
+          make dmg
+          for arch in amd64 arm64; do
+            dmg="dist/burrowscope-darwin-$arch.dmg"
+            sign "$dmg"
+            "$rc" notary-submit --api-key-file "$keys/api-key.json" --wait --staple "$dmg"
+          done
+      - name: Check the signatures and the stapled tickets
+        # Apple's own tools, not spctl: runners may have Gatekeeper's
+        # assessments off, and spctl then accepts anything.
+        run: |
+          for arch in amd64 arm64; do
+            app="dist/pkg/darwin-$arch/BurrowScope.app"
+            dmg="dist/burrowscope-darwin-$arch.dmg"
+            codesign --verify --deep --strict --verbose=2 "$app"
+            codesign --verify --verbose=2 "$dmg"
+            for f in "$app" "$dmg"; do
+              codesign -dvv "$f" 2>&1 | grep -q '^Authority=Developer ID Application: HNY Labs LLC' || { echo "::error::$f is not signed by HNY Labs LLC"; exit 1; }
+            done
+            codesign -dvv "$app" 2>&1 | grep -q 'flags=.*runtime' || { echo "::error::$app has no hardened runtime"; exit 1; }
+            xcrun stapler validate "$app"
+            xcrun stapler validate "$dmg"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-mac
+          path: dist/burrowscope-darwin-*.dmg
+          if-no-files-found: error
+          retention-days: 7
+
+  release-publish:
+    name: Release (SHA256SUMS, upload)
+    needs: [release, release-mac]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: read
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      - name: Every release file, and SHA256SUMS
         run: |
           read -ra files <<< "$(make -s release-files)"
           cd dist
+          ls "${files[@]}" > /dev/null
           sha256sum "${files[@]}" > SHA256SUMS
           cat SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: burrowscope-${{ github.ref_name }}
           path: |
-            dist/burrowscope-*.zip
+            dist/burrowscope-*.dmg
             dist/burrowscope-*.exe
             dist/burrowscope-*.tar.gz
             dist/SHA256SUMS
@@ -293,7 +380,7 @@ jobs:
           printf 'user = "%s:%s"\n' "$R2_ACCESS_KEY_ID" "$R2_SECRET_ACCESS_KEY" > "$auth"
           put() { # file, key, cache-control
             case "$1" in
-              *.zip) type=application/zip ;;
+              *.dmg) type=application/x-apple-diskimage ;;
               *.tar.gz) type=application/gzip ;;
               *.exe) type=application/vnd.microsoft.portable-executable ;;
               *) type="text/plain; charset=utf-8" ;;

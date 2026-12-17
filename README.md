@@ -41,7 +41,8 @@ Binaries for other systems: `make linux`, `make mac`, `make windows`, or
 `make cross` for all six (amd64 + arm64 each) into `dist/`. Each platform
 gets the app icon:
 - the Windows `.exe` has it built in;
-- `make mac` also builds `BurrowScope.app` zips;
+- `make mac` also builds `BurrowScope.app` zips, and on a Mac `make dmg`
+  turns them into the drag-to-Applications `.dmg` installers;
 - `make linux` also builds tarballs with a desktop launcher. Each unpacks
   into a folder, `burrowscope-linux-<arch>/`: `cd` into it, then run
   `./burrowscope` (`INSTALL.txt` there adds it to the application menu).
