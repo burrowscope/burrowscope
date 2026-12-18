@@ -321,7 +321,10 @@ jobs:
             ids+=("$(submit "$RUNNER_TEMP/notarize-$arch.zip")")
           done
           wait_all "${ids[@]}"
-          for arch in amd64 arm64; do "$rc" staple "dist/pkg/darwin-$arch/BurrowScope.app"; done
+          # Apple's stapler, not rcodesign's: on a .dmg rcodesign rewrote the
+          # signature while stapling and codesign then called it modified
+          # (v1.0.0-rc.4). The same tool for the apps.
+          for arch in amd64 arm64; do xcrun stapler staple "dist/pkg/darwin-$arch/BurrowScope.app"; done
           # The drag-to-Applications installers from the signed apps, then
           # each .dmg signed, notarized and stapled itself.
           make dmg
@@ -331,7 +334,7 @@ jobs:
             ids+=("$(submit "dist/burrowscope-darwin-$arch.dmg")")
           done
           wait_all "${ids[@]}"
-          for arch in amd64 arm64; do "$rc" staple "dist/burrowscope-darwin-$arch.dmg"; done
+          for arch in amd64 arm64; do xcrun stapler staple "dist/burrowscope-darwin-$arch.dmg"; done
       - name: Check the signatures and the stapled tickets
         # Apple's own tools, not spctl: runners may have Gatekeeper's
         # assessments off, and spctl then accepts anything.
