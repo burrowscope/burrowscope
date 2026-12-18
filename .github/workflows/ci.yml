@@ -381,9 +381,8 @@ jobs:
           path: dist
           merge-multiple: true
       - name: Every release file, SHA256SUMS and VERSION
-        # The website shows both: it reads them from latest/ when it is
-        # built (burrowscope-site tools/mksite), so run its Deploy after a
-        # release.
+        # The website shows both: after a release, `make release-info` in
+        # burrowscope-site copies them from latest/ into its repo.
         run: |
           read -ra files <<< "$(make -s release-files)"
           cd dist
