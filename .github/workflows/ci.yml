@@ -380,13 +380,17 @@ jobs:
           pattern: release-*
           path: dist
           merge-multiple: true
-      - name: Every release file, and SHA256SUMS
+      - name: Every release file, SHA256SUMS and VERSION
+        # The website shows both: it reads them from latest/ when it is
+        # built (burrowscope-site tools/mksite), so run its Deploy after a
+        # release.
         run: |
           read -ra files <<< "$(make -s release-files)"
           cd dist
           ls "${files[@]}" > /dev/null
           sha256sum "${files[@]}" > SHA256SUMS
-          cat SHA256SUMS
+          echo "$GITHUB_REF_NAME" > VERSION
+          cat SHA256SUMS VERSION
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: burrowscope-${{ github.ref_name }}
@@ -395,6 +399,7 @@ jobs:
             dist/burrowscope-*.exe
             dist/burrowscope-*.tar.gz
             dist/SHA256SUMS
+            dist/VERSION
           if-no-files-found: error
           retention-days: 90
       - name: Upload to downloads.burrowscope.com (R2)
@@ -420,8 +425,9 @@ jobs:
               -T "dist/$1" "$R2_ENDPOINT/$R2_BUCKET/$2"
             echo "uploaded $2"
           }
-          # SHA256SUMS last, so latest/ never lists a file not there yet.
-          files="$(make -s release-files) SHA256SUMS"
+          # VERSION and SHA256SUMS last, so latest/ never names a release or
+          # lists a file that isn't there yet.
+          files="$(make -s release-files) VERSION SHA256SUMS"
           for f in $files; do put "$f" "free/$GITHUB_REF_NAME/$f" "public, max-age=31536000, immutable"; done
           if [[ "$GITHUB_REF_NAME" == *-rc.* ]]; then
             echo "A release candidate: not published as latest."
