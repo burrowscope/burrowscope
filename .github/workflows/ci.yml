@@ -238,7 +238,7 @@ jobs:
     needs: [check, e2e, native]
     # macOS minutes count ten times; this runs for releases only.
     runs-on: macos-26
-    timeout-minutes: 60
+    timeout-minutes: 150 # up to an hour for each notarization round
     environment: release
     permissions:
       contents: read
@@ -293,25 +293,45 @@ jobs:
           rc="$RUNNER_TEMP/tools/rcodesign"
           "$rc" encode-app-store-connect-api-key -o "$keys/api-key.json" "$ASC_ISSUER_ID" "$ASC_KEY_ID" "$keys/AuthKey.p8"
           sign() { "$rc" sign --p12-file "$keys/developer-id.p12" --p12-password-file "$keys/p12-password" "$@"; }
+          # Notarization: both architectures are submitted, then waited for
+          # together (a new team's first ones can take an hour; macOS
+          # minutes count ten times, so no waiting one by one).
+          submit() { # file -> prints the submission ID
+            "$rc" notary-submit --api-key-file "$keys/api-key.json" "$1" > "$RUNNER_TEMP/submit.log" 2>&1 || { cat "$RUNNER_TEMP/submit.log"; return 1; }
+            cat "$RUNNER_TEMP/submit.log" >&2
+            sed -n 's/^created submission ID: //p' "$RUNNER_TEMP/submit.log"
+          }
+          wait_all() { # submission IDs
+            for id in "$@"; do
+              "$rc" notary-wait --api-key-file "$keys/api-key.json" --max-wait-seconds 3600 "$id" || {
+                "$rc" notary-log --api-key-file "$keys/api-key.json" "$id" || true
+                return 1
+              }
+            done
+          }
           # The apps where `make mac` left them: the executable is the Go
           # program itself (one Mach-O), with the hardened runtime that
           # notarization requires. Notarized, then the ticket stapled to
           # the app, so the app opens offline once copied out of the .dmg.
+          ids=()
           for arch in amd64 arm64; do
             app="dist/pkg/darwin-$arch/BurrowScope.app"
             sign --code-signature-flags runtime "$app"
             ditto -c -k --keepParent "$app" "$RUNNER_TEMP/notarize-$arch.zip"
-            "$rc" notary-submit --api-key-file "$keys/api-key.json" --wait "$RUNNER_TEMP/notarize-$arch.zip"
-            "$rc" staple "$app"
+            ids+=("$(submit "$RUNNER_TEMP/notarize-$arch.zip")")
           done
+          wait_all "${ids[@]}"
+          for arch in amd64 arm64; do "$rc" staple "dist/pkg/darwin-$arch/BurrowScope.app"; done
           # The drag-to-Applications installers from the signed apps, then
           # each .dmg signed, notarized and stapled itself.
           make dmg
+          ids=()
           for arch in amd64 arm64; do
-            dmg="dist/burrowscope-darwin-$arch.dmg"
-            sign "$dmg"
-            "$rc" notary-submit --api-key-file "$keys/api-key.json" --wait --staple "$dmg"
+            sign "dist/burrowscope-darwin-$arch.dmg"
+            ids+=("$(submit "dist/burrowscope-darwin-$arch.dmg")")
           done
+          wait_all "${ids[@]}"
+          for arch in amd64 arm64; do "$rc" staple "dist/burrowscope-darwin-$arch.dmg"; done
       - name: Check the signatures and the stapled tickets
         # Apple's own tools, not spctl: runners may have Gatekeeper's
         # assessments off, and spctl then accepts anything.
