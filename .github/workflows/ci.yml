@@ -243,8 +243,10 @@ jobs:
     permissions:
       contents: read
     env:
-      RCODESIGN_VERSION: '0.29.0'
-      RCODESIGN_SHA256: d98372d5524226ccf9dc0eda03d4e4f5826182dabb2fc3f2bd303ed9113a748d
+      # Not RCODESIGN_*: rcodesign reads those as its own settings (it
+      # refused to start on RCODESIGN_SHA256, "unknown field sha256").
+      RCS_VERSION: '0.29.0'
+      RCS_SHA256: d98372d5524226ccf9dc0eda03d4e4f5826182dabb2fc3f2bd303ed9113a748d
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -265,9 +267,9 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/tools"
           cd "$RUNNER_TEMP/tools"
-          rc=apple-codesign-$RCODESIGN_VERSION-macos-universal
-          curl -fsSLo rcodesign.tar.gz "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F$RCODESIGN_VERSION/$rc.tar.gz"
-          echo "$RCODESIGN_SHA256  rcodesign.tar.gz" | shasum -a 256 -c -
+          rc=apple-codesign-$RCS_VERSION-macos-universal
+          curl -fsSLo rcodesign.tar.gz "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F$RCS_VERSION/$rc.tar.gz"
+          echo "$RCS_SHA256  rcodesign.tar.gz" | shasum -a 256 -c -
           tar -xzf rcodesign.tar.gz --strip-components=1 "$rc/rcodesign"
           ./rcodesign --version
       - name: Sign, notarize and staple the apps, then the .dmg installers
@@ -278,6 +280,9 @@ jobs:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
         run: |
+          for name in APPLE_P12_BASE64 APPLE_P12_PASSWORD ASC_ISSUER_ID ASC_KEY_ID ASC_KEY_P8; do
+            [ -n "${!name}" ] || { echo "::error::The secret $name is empty or missing in the release environment"; exit 1; }
+          done
           umask 077
           keys="$RUNNER_TEMP/apple"
           mkdir -p "$keys"
