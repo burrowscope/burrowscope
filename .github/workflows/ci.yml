@@ -242,11 +242,6 @@ jobs:
     environment: release
     permissions:
       contents: read
-    env:
-      # Not RCODESIGN_*: rcodesign reads those as its own settings (it
-      # refused to start on RCODESIGN_SHA256, "unknown field sha256").
-      RCS_VERSION: '0.29.0'
-      RCS_SHA256: d98372d5524226ccf9dc0eda03d4e4f5826182dabb2fc3f2bd303ed9113a748d
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -263,16 +258,11 @@ jobs:
         run: test "$(git describe --tags --exact-match)" = "$GITHUB_REF_NAME"
       - name: Build the apps
         run: make mac
-      - name: rcodesign, checked against its pinned checksum
-        run: |
-          mkdir -p "$RUNNER_TEMP/tools"
-          cd "$RUNNER_TEMP/tools"
-          rc=apple-codesign-$RCS_VERSION-macos-universal
-          curl -fsSLo rcodesign.tar.gz "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F$RCS_VERSION/$rc.tar.gz"
-          echo "$RCS_SHA256  rcodesign.tar.gz" | shasum -a 256 -c -
-          tar -xzf rcodesign.tar.gz --strip-components=1 "$rc/rcodesign"
-          ./rcodesign --version
       - name: Sign, notarize and staple the apps, then the .dmg installers
+        # Apple's own tools on the macOS runner: codesign (from a throwaway
+        # keychain holding the Developer ID .p12, deleted at the end),
+        # notarytool, stapler. (rcodesign, tried first, made .dmg
+        # signatures codesign rejected: v1.0.0-rc.4 and rc.5.)
         env:
           APPLE_P12_BASE64: ${{ secrets.APPLE_P12_BASE64 }}
           APPLE_P12_PASSWORD: ${{ secrets.APPLE_P12_PASSWORD }}
@@ -285,30 +275,44 @@ jobs:
           done
           umask 077
           keys="$RUNNER_TEMP/apple"
+          keychain="$RUNNER_TEMP/release.keychain-db"
           mkdir -p "$keys"
-          trap 'rm -rf "$keys"' EXIT
+          cleanup() { security delete-keychain "$keychain" 2>/dev/null || true; rm -rf "$keys"; }
+          trap cleanup EXIT
           printf '%s' "$APPLE_P12_BASE64" | base64 -D > "$keys/developer-id.p12"
-          printf '%s' "$APPLE_P12_PASSWORD" > "$keys/p12-password"
           printf '%s\n' "$ASC_KEY_P8" > "$keys/AuthKey.p8"
-          rc="$RUNNER_TEMP/tools/rcodesign"
-          "$rc" encode-app-store-connect-api-key -o "$keys/api-key.json" "$ASC_ISSUER_ID" "$ASC_KEY_ID" "$keys/AuthKey.p8"
-          sign() { "$rc" sign --p12-file "$keys/developer-id.p12" --p12-password-file "$keys/p12-password" "$@"; }
-          # Notarization: both architectures are submitted, then waited for
-          # together (a new team's first ones can take an hour; macOS
-          # minutes count ten times, so no waiting one by one).
+
+          # The keychain: a random password, never written down.
+          kc_pass=$(openssl rand -hex 24)
+          security create-keychain -p "$kc_pass" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$kc_pass" "$keychain"
+          security import "$keys/developer-id.p12" -k "$keychain" -P "$APPLE_P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kc_pass" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          identity=$(security find-identity -v -p codesigning "$keychain" | awk '/Developer ID Application: HNY Labs LLC/ {print $2; exit}')
+          [ -n "$identity" ] || { echo "::error::No Developer ID Application identity for HNY Labs LLC in the .p12"; exit 1; }
+
+          sign() { codesign --force --timestamp --keychain "$keychain" --sign "$identity" "$@"; }
+          notary=(--key "$keys/AuthKey.p8" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID")
+          # Both architectures are submitted, then waited for together (a
+          # new team's first notarizations can take an hour; macOS minutes
+          # count ten times).
           submit() { # file -> prints the submission ID
-            "$rc" notary-submit --api-key-file "$keys/api-key.json" "$1" > "$RUNNER_TEMP/submit.log" 2>&1 || { cat "$RUNNER_TEMP/submit.log"; return 1; }
-            cat "$RUNNER_TEMP/submit.log" >&2
-            sed -n 's/^created submission ID: //p' "$RUNNER_TEMP/submit.log"
+            xcrun notarytool submit "$1" "${notary[@]}" --output-format json | jq -er .id
           }
-          wait_all() { # submission IDs
+          wait_all() { # submission IDs; each must be Accepted
             for id in "$@"; do
-              "$rc" notary-wait --api-key-file "$keys/api-key.json" --max-wait-seconds 3600 "$id" || {
-                "$rc" notary-log --api-key-file "$keys/api-key.json" "$id" || true
+              xcrun notarytool wait "$id" "${notary[@]}" --timeout 1h > /dev/null || true
+              status=$(xcrun notarytool info "$id" "${notary[@]}" --output-format json | jq -r .status)
+              echo "notarization $id: $status"
+              if [ "$status" != Accepted ]; then
+                xcrun notarytool log "$id" "${notary[@]}" || true
                 return 1
-              }
+              fi
             done
           }
+
           # The apps where `make mac` left them: the executable is the Go
           # program itself (one Mach-O), with the hardened runtime that
           # notarization requires. Notarized, then the ticket stapled to
@@ -316,15 +320,13 @@ jobs:
           ids=()
           for arch in amd64 arm64; do
             app="dist/pkg/darwin-$arch/BurrowScope.app"
-            sign --code-signature-flags runtime "$app"
+            sign --options runtime "$app"
             ditto -c -k --keepParent "$app" "$RUNNER_TEMP/notarize-$arch.zip"
             ids+=("$(submit "$RUNNER_TEMP/notarize-$arch.zip")")
           done
           wait_all "${ids[@]}"
-          # Apple's stapler, not rcodesign's: on a .dmg rcodesign rewrote the
-          # signature while stapling and codesign then called it modified
-          # (v1.0.0-rc.4). The same tool for the apps.
           for arch in amd64 arm64; do xcrun stapler staple "dist/pkg/darwin-$arch/BurrowScope.app"; done
+
           # The drag-to-Applications installers from the signed apps, then
           # each .dmg signed, notarized and stapled itself.
           make dmg
