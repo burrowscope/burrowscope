@@ -1,0 +1,56 @@
+# SPDX-FileCopyrightText: 2026 HNY Labs LLC
+# SPDX-License-Identifier: FSL-1.1-ALv2
+name: Bug report
+description: Something in BurrowScope doesn't work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. **Please don't attach scan files, exports or screenshots that show your real server, host, VM or datastore names:** they describe your infrastructure, and this issue is public. Reproduce it with the demo (`burrowscope -demo`) if you can, or replace names before you paste anything.
+
+        A security problem? Don't open an issue: use **Security → Report a vulnerability** (see SECURITY.md).
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The output of `burrowscope -version`.
+      placeholder: v1.0.0
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Where you run it
+      options:
+        - macOS (Apple silicon)
+        - macOS (Intel)
+        - Windows
+        - Linux
+        - Container
+    validations:
+      required: true
+  - type: input
+    id: vsphere
+    attributes:
+      label: vCenter or ESXi version
+      placeholder: vCenter 8.0 U3
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open the demo
+        2. …
+  - type: textarea
+    id: log
+    attributes:
+      label: Log lines
+      description: From the terminal or the app's log (⋯ → Log). Remove server names and anything else you'd rather not share.
+      render: text

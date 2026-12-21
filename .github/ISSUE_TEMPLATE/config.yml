@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 HNY Labs LLC
+# SPDX-License-Identifier: FSL-1.1-ALv2
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security problem
+    url: https://github.com/burrowscope/burrowscope/security/advisories/new
+    about: Privately, never in a public issue (see SECURITY.md).
+  - name: Questions and the docs
+    url: https://burrowscope.com/docs/
+    about: A guide for every view, and how-to guides.

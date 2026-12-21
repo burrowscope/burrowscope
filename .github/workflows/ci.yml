@@ -145,8 +145,7 @@ jobs:
 
   # A release: a vX.Y.Z tag, once every check passed. Three jobs, all in
   # the `release` environment, which only lets v* tags in and holds what
-  # they need (hnylabs/infra burrowscope/release.tf; the Apple secrets by
-  # hand):
+  # they need (signing and upload credentials, set by the maintainers):
   #   release          Linux: build; sign the Windows programs (Azure
   #                    Artifact Signing); the Linux and Windows files.
   #   release-mac      macOS: the apps signed (Developer ID), notarized and
@@ -381,8 +380,8 @@ jobs:
           path: dist
           merge-multiple: true
       - name: Every release file, SHA256SUMS and VERSION
-        # The website shows both: after a release, `make release-info` in
-        # burrowscope-site copies them from latest/ into its repo.
+        # The website shows both: after a release, the website's build is
+        # given them.
         run: |
           read -ra files <<< "$(make -s release-files)"
           cd dist

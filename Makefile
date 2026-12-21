@@ -119,8 +119,8 @@ define cross_build
 	GOOS=$(1) GOARCH=$(2) go build -trimpath -ldflags '$(LDFLAGS)$(if $(filter windows,$(1)), -H=windowsgui)' -o $(DIST)/$(BINARY)-$(1)-$(2)$(if $(filter windows,$(1)),.exe) ./cmd/$(BINARY)
 endef
 
-# The release files, as the website's download links name them
-# (burrowscope-site tools/mksite checks it against this list). `make cross`
+# The release files, as the website's download links name them (the
+# website's build checks its links against this list). `make cross`
 # builds all but the Mac .dmg installers, which `make dmg` makes on macOS.
 RELEASE_FILES := $(foreach a,amd64 arm64,$(BINARY)-darwin-$(a).dmg $(BINARY)-windows-$(a).exe $(BINARY)-linux-$(a).tar.gz)
 

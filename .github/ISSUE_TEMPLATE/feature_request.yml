@@ -1,0 +1,25 @@
+# SPDX-FileCopyrightText: 2026 HNY Labs LLC
+# SPDX-License-Identifier: FSL-1.1-ALv2
+name: Feature request
+description: Something BurrowScope could do, or do better.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: Please don't include real server, host or VM names; this issue is public.
+  - type: textarea
+    id: need
+    attributes:
+      label: What you're trying to do
+      description: The job, not the solution. For example "find VMs that haven't been powered on in 90 days".
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How you picture it
+  - type: textarea
+    id: now
+    attributes:
+      label: How you do it today
+      description: RVTools, a script, by hand…
