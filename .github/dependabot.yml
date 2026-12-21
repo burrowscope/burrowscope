@@ -1,7 +1,8 @@
 # SPDX-FileCopyrightText: 2026 HNY Labs LLC
 # SPDX-License-Identifier: FSL-1.1-ALv2
 # Weekly update pull requests: Go modules, and the workflows' actions
-# (kept pinned to full commit SHAs, the tag in the comment).
+# (kept pinned to full commit SHAs, the tag in the comment). Commits are
+# scoped like the project's own: "deps: bump …".
 version: 2
 updates:
   - package-ecosystem: gomod
@@ -9,8 +10,12 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    commit-message:
+      prefix: deps
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    commit-message:
+      prefix: deps
