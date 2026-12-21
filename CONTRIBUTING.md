@@ -1,23 +1,15 @@
 # Contributing to BurrowScope
 
-Thanks for helping. Bug reports, ideas and pull requests are welcome.
+Thanks for helping. Bug reports and ideas are welcome as
+[issues](https://github.com/burrowscope/burrowscope/issues).
 
-## Before you start
+BurrowScope doesn't accept code from outside the project: pull requests
+from outside contributors are closed without merging. All the code comes
+from its copyright holder, which keeps it free to ship under its license
+and in BurrowScope Pro. If you've found a bug and know the fix, describe
+it in the issue.
 
-- **Security problems:** don't open an issue. See [SECURITY.md](SECURITY.md).
-- **Bigger changes:** open an issue first, so we can agree on the approach
-  before you spend time on it.
-- **Paid-edition features:** BurrowScope Pro features live in a separate
-  repository. Pull requests that add them here can't be accepted. Generic
-  plug-in points in `edition` are fine (see docs/architecture.md, *Editions*).
-
-## Contributor License Agreement
-
-Every contributor signs the [CLA](CLA.md) once. A check on your first pull
-request asks you to. You keep the copyright in your work. The CLA lets the
-project offer BurrowScope under its license, change the license later, and
-include your work in BurrowScope Pro. A sign-off (DCO) alone isn't enough
-for that, which is why the project uses a CLA.
+**Security problems:** don't open an issue. See [SECURITY.md](SECURITY.md).
 
 ## Development
 

@@ -8,5 +8,3 @@
 - [ ] Docs updated if behavior changed (`docs/`)
 - [ ] No BurrowScope Pro features (generic plug-in points in `edition` are fine)
 - [ ] No real server, host or VM names in code, tests or screenshots
-
-The CLA check asks first-time contributors to sign the [CLA](../CLA.md) once.

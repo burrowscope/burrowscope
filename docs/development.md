@@ -170,8 +170,7 @@ get tight.
 - Every source file (`.go`, `.js`, `.mjs`, `.css`, `.sh`, `.html`) starts
   with the SPDX header (`SPDX-FileCopyrightText` and
   `SPDX-License-Identifier: FSL-1.1-ALv2`); `make spdx-check`, part of
-  `make check`, fails without it. Contributors sign the [CLA](../CLA.md)
-  (see [CONTRIBUTING.md](../CONTRIBUTING.md)).
+  `make check`, fails without it.
 - Commit messages use [scoped commits](https://scopedcommits.com/):
   `server: reject cross-site requests`.
 

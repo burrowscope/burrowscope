@@ -88,8 +88,8 @@ writable. Details: [docs/container.md](docs/container.md).
 - [Security](docs/security.md) — threat model and the controls in place
 - [Development](docs/development.md) — building, testing, linting, releasing
 - [Container](docs/container.md) — the locked-down Docker image
-- [Contributing](CONTRIBUTING.md) (with the [CLA](CLA.md)) and the
-  [security policy](SECURITY.md)
+- [Contributing](CONTRIBUTING.md) (issues welcome; no outside pull
+  requests) and the [security policy](SECURITY.md)
 
 ## Status
 
