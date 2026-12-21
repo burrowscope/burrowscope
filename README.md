@@ -93,8 +93,10 @@ writable. Details: [docs/container.md](docs/container.md).
 
 ## Status
 
-All 30 views are collected from live vCenter, tested on a 405-VM
-environment. See [TRACKING.md](TRACKING.md) for progress and the roadmap.
+Released: v1.0.0 (December 2026), signed and notarized, at
+[burrowscope.com/download](https://burrowscope.com/download/). All 30 views
+are collected from live vCenter, tested on a 405-VM environment. What's
+next: [burrowscope.com/roadmap](https://burrowscope.com/roadmap/).
 
 ## License
 

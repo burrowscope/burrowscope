@@ -177,6 +177,4 @@ get tight.
 
 ## Roadmap
 
-1. Releases: tagging and goreleaser, possibly signed binaries.
-
-The full, prioritized roadmap lives in [TRACKING.md](../TRACKING.md).
+What's next is on [burrowscope.com/roadmap](https://burrowscope.com/roadmap/).

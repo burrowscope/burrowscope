@@ -542,9 +542,10 @@ is accepted. XLSX is already a zip and isn't compressed again.
   race, Windows port sharing, and unbounded import sizes. All are fixed and
   covered by tests.
 - Later reviews (certificate pinning, Compare, background file listing,
-  the live log and quit, and two full audits) are logged with their results
-  in `TRACKING.md` under *Security review log*. The 2026-11-04 audit found
-  no critical or high issues and its fixes are described above.
+  the live log and quit, network mode, scale, resource use and several full
+  audits) are kept in the maintainers' security review log; what they
+  changed is described in this document. The 2026-11-04 audit found no
+  critical or high issues and its fixes are described above.
 
 ## Reporting
 
