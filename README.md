@@ -28,7 +28,8 @@ in your web browser.
   also a static **demo site** (`make demo-site`) with the same sample data
   and no backend, to show what BurrowScope looks like before installing it.
   Host the folder anywhere, or run `make demo-serve` to look at it locally.
-- **Local only**: no cloud, no telemetry, no external requests.
+- **Local only**: no cloud, no telemetry, no external requests (unless you
+  turn on the optional weekly update check).
 
 ## Quick start
 
@@ -58,6 +59,7 @@ Then enter your vCenter (or ESXi) address and a read-only account — or click
 | `-addr 127.0.0.1:PORT` | Loopback address and port. Non-loopback addresses are refused. Without it, BurrowScope picks a random free port, different each run (7600 with `-container`) |
 | `-verbose` | Debug logging, including each HTTP request |
 | `-version` | Print the version |
+| `-update-check` | Check once a week for a newer version: ask downloads.burrowscope.com for the latest version number (the request carries only your IP address and BurrowScope's version). Off by default; on a desktop it can also be turned on in **Help & feedback**; with the flag it is on at every start |
 | `-notices` | Print the third-party notices: the licenses of the software built into BurrowScope (also the footer's **Licenses**) |
 | `-container` | Inside a container only: listen on the container's network at the `-addr` port (7600 by default), no browser (the image sets it) |
 

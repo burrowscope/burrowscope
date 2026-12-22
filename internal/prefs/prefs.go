@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 HNY Labs LLC
 // SPDX-License-Identifier: FSL-1.1-ALv2
 
-// Package prefs keeps the app's preferences (the theme and the Recent
-// connections: server and username only) in a private file in the user's
+// Package prefs keeps the app's preferences (the theme, the Recent
+// connections: server and username only, and the opt-in weekly update
+// check with its last result) in a private file in the user's
 // config folder, next to the pins file. Local mode uses it because its
 // port, and with it the browser's storage, changes every run. Nothing
 // secret goes in it: no password, no certificate (see docs/security.md).
@@ -18,9 +19,11 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/burrowscope/burrowscope/internal/update"
 	"github.com/burrowscope/burrowscope/internal/vsphere"
 )
 
@@ -49,13 +52,20 @@ type Recent struct {
 type Prefs struct {
 	Theme  string   `json:"theme"`
 	Recent []Recent `json:"recent"`
+	// UpdateCheck turns on the weekly check for a newer version (off
+	// unless the user turns it on); Update is its last result.
+	UpdateCheck bool         `json:"updateCheck"`
+	Update      update.Saved `json:"-"`
 }
 
 // fileFormat is the file's content: only these fields are written.
 type fileFormat struct {
-	Version int      `json:"version"`
-	Theme   string   `json:"theme"`
-	Recent  []Recent `json:"recent"`
+	Version       int       `json:"version"`
+	Theme         string    `json:"theme"`
+	Recent        []Recent  `json:"recent"`
+	UpdateCheck   bool      `json:"updateCheck,omitempty"`
+	UpdateChecked time.Time `json:"updateChecked,omitzero"`
+	UpdateLatest  string    `json:"updateLatest,omitempty"`
 }
 
 // corruptError is a file that was read but is not a prefs file (or is too
@@ -107,7 +117,8 @@ func ValidRecent(r Recent) bool {
 }
 
 func valid(p Prefs) bool {
-	return ValidTheme(p.Theme) && len(p.Recent) <= MaxRecent && !slices.ContainsFunc(p.Recent, func(r Recent) bool { return !ValidRecent(r) })
+	return ValidTheme(p.Theme) && len(p.Recent) <= MaxRecent && !slices.ContainsFunc(p.Recent, func(r Recent) bool { return !ValidRecent(r) }) &&
+		(p.Update.Latest == "" || update.ValidLatest(p.Update.Latest))
 }
 
 // Get returns the preferences: the defaults when the file is missing,
@@ -178,6 +189,10 @@ func (s *Store) load() (Prefs, error) {
 			p.Recent = append(p.Recent, r)
 		}
 	}
+	p.UpdateCheck = ff.UpdateCheck
+	if update.ValidLatest(ff.UpdateLatest) {
+		p.Update = update.Saved{CheckedAt: ff.UpdateChecked, Latest: ff.UpdateLatest}
+	}
 	return p, nil
 }
 
@@ -188,7 +203,8 @@ func (s *Store) write(p Prefs) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	b, err := json.MarshalIndent(fileFormat{Version: 1, Theme: p.Theme, Recent: p.Recent}, "", "  ")
+	b, err := json.MarshalIndent(fileFormat{Version: 1, Theme: p.Theme, Recent: p.Recent,
+		UpdateCheck: p.UpdateCheck, UpdateChecked: p.Update.CheckedAt, UpdateLatest: p.Update.Latest}, "", "  ")
 	if err != nil {
 		return err
 	}

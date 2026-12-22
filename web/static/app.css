@@ -307,6 +307,9 @@ button.hbar:hover { background: var(--hover); }
 .support-card { padding: 20px; }
 .support-card h2 { margin: 0; font-size: 17px; }
 .support-card p { margin: 0; max-width: 60ch; }
+.update-check { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.update-check input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+.update-check:has(input:disabled) { cursor: default; color: var(--muted); }
 .notice { display: flex; align-items: flex-start; gap: 6px; padding: 12px 14px; border-radius: var(--radius); background: var(--warn-bg); color: var(--warn-ink); }
 .notice[hidden] { display: none; }
 .notice svg { flex: none; margin-top: 1px; }

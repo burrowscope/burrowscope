@@ -31,6 +31,7 @@ import (
 	"github.com/burrowscope/burrowscope/internal/pins"
 	"github.com/burrowscope/burrowscope/internal/prefs"
 	"github.com/burrowscope/burrowscope/internal/server"
+	"github.com/burrowscope/burrowscope/internal/update"
 	"github.com/burrowscope/burrowscope/internal/version"
 	"github.com/burrowscope/burrowscope/internal/vsphere"
 	"github.com/burrowscope/burrowscope/notices"
@@ -97,6 +98,8 @@ type options struct {
 	version   bool
 	notices   bool
 	container bool
+	// updateCheck turns on the weekly check for a newer version.
+	updateCheck bool
 }
 
 func parseFlags(ed edition.Edition, args []string, stderr io.Writer) (options, error) {
@@ -111,6 +114,7 @@ func parseFlags(ed edition.Edition, args []string, stderr io.Writer) (options, e
 	fs.BoolVar(&o.demo, "demo", false, "start with demo data loaded")
 	fs.BoolVar(&o.verbose, "verbose", false, "log debug detail, including every HTTP request")
 	fs.BoolVar(&o.version, "version", false, "print the version and exit")
+	fs.BoolVar(&o.updateCheck, "update-check", false, "check once a week for a newer version (asks downloads.burrowscope.com for the latest version number; off by default)")
 	fs.BoolVar(&o.notices, "notices", false, "print the third-party notices (the licenses of the software built into BurrowScope) and exit")
 	fs.BoolVar(&o.container, "container", false, "run inside a container: listen on all of the container's interfaces at the -addr port, and don't open a browser (refused outside a container)")
 	fs.Usage = func() {
@@ -208,6 +212,7 @@ func run(ctx context.Context, ed edition.Edition, args []string, stdout, stderr 
 		Pins:    openPins(opts.container, log),
 		Prefs:   openPrefs(opts.container, log),
 	}
+	cfg.Update = startUpdateCheck(ctx, ed, opts.updateCheck, cfg.Prefs, log)
 	if !hasConsole {
 		// No terminal to read the link from: show it instead of leaving the
 		// "link expired" page as a dead end.
@@ -287,6 +292,26 @@ func openPrefs(container bool, log *slog.Logger) *prefs.Store {
 	return prefs.Open(path)
 }
 
+// startUpdateCheck makes the opt-in weekly check for a newer version and
+// runs it until ctx ends. It is off unless -update-check or, where the
+// preferences are kept (local mode), the user turned it on in the app;
+// the last result is kept there too, so a check runs at most weekly.
+func startUpdateCheck(ctx context.Context, ed edition.Edition, on bool, store *prefs.Store, log *slog.Logger) *update.Checker {
+	o := update.Options{Edition: strings.ToLower(ed.Name), Current: version.Version, Enabled: on, Log: log}
+	if store != nil {
+		p, _ := store.Get() // unreadable: the defaults (the server logs why)
+		o.Settable, o.Enabled, o.Saved = true, on || p.UpdateCheck, p.Update
+		o.Save = func(saved update.Saved) {
+			if err := store.Update(func(p *prefs.Prefs) { p.Update = saved }); err != nil {
+				log.Warn("could not save the update check's result", "err", err)
+			}
+		}
+	}
+	c := update.New(o)
+	go c.Run(ctx)
+	return c
+}
+
 // Run runs BurrowScope as the given edition with args until ctx ends, as
 // Main does but without its console handling: for a service manager
 // (e.g. a Windows service), which stops it by cancelling ctx.
@@ -305,7 +330,8 @@ func serveNetwork(ctx context.Context, ed edition.Edition, opts options, n *edit
 	if n.Authenticate == nil || n.Stamp == nil {
 		return errors.New("network mode needs Authenticate and Stamp")
 	}
-	app := server.New(server.Config{Static: web.Static(), Log: log, Logs: logs, Edition: ed, Network: n})
+	app := server.New(server.Config{Static: web.Static(), Log: log, Logs: logs, Edition: ed, Network: n,
+		Update: startUpdateCheck(ctx, ed, opts.updateCheck, nil, log)})
 	if opts.demo {
 		app.LoadDemo()
 	}

@@ -41,6 +41,8 @@ const PRO_SITE = 'burrowscope.com';
 // these open the user's email app or browser.
 const SUPPORT_EMAIL = 'support@burrowscope.com';
 const ROADMAP_URL = 'https://burrowscope.com/roadmap/';
+// Check for updates opens the download page; nothing is sent from here.
+const DOWNLOAD_URL = 'https://burrowscope.com/download/';
 // place: 'bar' (a top-bar button), 'export' or 'more' (a menu item).
 const PRO_FEATURES = [
   { key: 'compare', place: 'bar', icon: 'compare', label: 'Compare…', title: 'Compare scans',
@@ -102,6 +104,7 @@ async function start(rethrow = false) {
     signedIn = true;
     startHeartbeat();
     state.info = await api.state();
+    noticeUpdate();
     if (state.info.prefs) { // saved by BurrowScope, maybe changed in another tab
       theme = THEMES.includes(state.info.prefs.theme) ? state.info.prefs.theme : 'system';
       applyTheme();
@@ -1129,6 +1132,52 @@ function mailto(subject, prompt) {
   return 'mailto:' + SUPPORT_EMAIL + '?subject=' + encodeURIComponent(subject) + '&body=' + encodeURIComponent(body);
 }
 
+// noticeUpdate says once per page when the weekly check (opt-in) found a
+// newer version.
+let updateNoticed = false;
+function noticeUpdate() {
+  const up = state.info?.update;
+  if (updateNoticed || !up?.newer) return;
+  updateNoticed = true;
+  toast(productName() + ' ' + up.latest + ' is available: see Help & feedback.');
+}
+
+// The weekly update check: off unless turned on here (or -update-check on
+// a server, where it can't be changed from the page).
+async function setUpdateCheck(on) {
+  try {
+    await api.setPrefs({ updateCheck: on });
+  } catch {
+    toast('Could not save the setting.');
+  }
+  state.info = await api.state();
+  if (state.route.name === 'support') renderSupport();
+  // The first check runs in the background: look again for its answer.
+  if (on) setTimeout(async () => {
+    if (!signedIn) return;
+    state.info = await api.state();
+    noticeUpdate();
+    if (state.route.name === 'support') renderSupport();
+  }, 5000);
+}
+
+function updatesCard() {
+  const up = state.info?.update;
+  return h('section', { class: 'panel support-card stack-12', 'aria-labelledby': 'support-updates' },
+    h('h2', { id: 'support-updates' }, 'Updates'),
+    h('p', {}, 'You have ' + productName() + ' ' + (state.info?.version || '') + '.'),
+    up?.newer ? h('p', { class: 'update-new' }, pill('New', 'ok'), ' ', productName() + ' ' + up.latest + ' is available.') : null,
+    h('div', { class: 'actions' },
+      h('button', { type: 'button', class: 'btn btn-primary', onclick: () => window.open(DOWNLOAD_URL, '_blank', 'noopener,noreferrer') }, 'Check for updates')),
+    up ? h('label', { class: 'update-check' },
+      h('input', { type: 'checkbox', id: 'update-check', checked: up.enabled, disabled: !up.settable, onchange: (e) => setUpdateCheck(e.target.checked) }),
+      ' Check weekly for new versions') : null,
+    h('p', { class: 'muted small' }, up && !up.settable
+      ? 'On this server it is set when BurrowScope starts (-update-check).'
+      : 'Off unless you turn it on. Once a week BurrowScope then asks downloads.burrowscope.com for the latest version number; the request carries only your IP address and BurrowScope’s version.'),
+    up && !up.releasable ? h('p', { class: 'muted small' }, 'This is a development build: it never checks.') : null);
+}
+
 function renderSupport() {
   state.openGroups.add(APP_GROUP);
   renderNav();
@@ -1147,7 +1196,7 @@ function renderSupport() {
       h('div', { class: 'stack-6' },
         h('div', { class: 'muted small' }, APP_GROUP),
         h('h1', {}, 'Help & feedback'),
-        h('p', { class: 'muted desc' }, 'Questions, problems or ideas: write to us. BurrowScope sends nothing on its own. These buttons open your email app, and you choose what to send.'))),
+        h('p', { class: 'muted desc' }, 'Questions, problems or ideas: write to us. BurrowScope sends nothing on its own (unless you turn on the weekly update check below). These buttons open your email app, and you choose what to send.'))),
     h('div', { class: 'support-grid' },
       h('section', { class: 'panel support-card stack-12', 'aria-labelledby': 'support-help' },
         h('h2', { id: 'support-help' }, 'Get help'),
@@ -1163,7 +1212,8 @@ function renderSupport() {
         h('p', { class: 'muted small' }, 'The roadmap shows what’s planned, such as Proxmox VE support.'),
         h('div', { class: 'actions' },
           h('button', { type: 'button', class: 'btn btn-primary', 'data-mailto': idea, onclick: () => { location.href = idea; } }, 'Suggest a feature'),
-          h('button', { type: 'button', class: 'btn', onclick: () => window.open(ROADMAP_URL, '_blank', 'noopener,noreferrer') }, 'See the roadmap')))));
+          h('button', { type: 'button', class: 'btn', onclick: () => window.open(ROADMAP_URL, '_blank', 'noopener,noreferrer') }, 'See the roadmap'))),
+      updatesCard()));
 }
 
 function stopLogs() {

@@ -518,6 +518,31 @@ is accepted. XLSX is already a zip and isn't compressed again.
   there it holds only the theme and Recent, which fill in the form and
   decide nothing.
 
+### Update check (opt-in)
+- Off unless the user ticks **Check weekly for new versions** (kept in the
+  preferences file) or starts BurrowScope with `-update-check`. Only a
+  release build (`vX.Y.Z` or `vX.Y.Z-rc.N`) checks; a development build,
+  or a local build after a tag, never does.
+- At most once a week (a day after a failure) it sends one `GET` to
+  `https://downloads.burrowscope.com/<edition>/latest/VERSION`: no cookie,
+  no query, the User-Agent `BurrowScope/<version>`. That, and the IP
+  address, is all the request tells the server (and a proxy, if
+  `HTTPS_PROXY` sets one: Go's default transport uses it).
+- Its state is guarded and its single goroutine ends with the app. A
+  check still in flight when the user turns it off keeps nothing. A saved
+  result dated in the future (a wrong clock, a hand edit) is dropped, so it
+  can't stop the checks. Servers keep no result, so each start checks once
+  (with `-update-check`).
+- The answer is untrusted: status 200 only, no redirects, a 15-second
+  timeout, at most 64 bytes, and only a plain `vX.Y.Z[-rc.N]` (numbers of
+  at most 4 digits) is accepted; anything else is logged and ignored. The
+  version is shown as text (`h()`), and the page never follows anything
+  from the answer: **Check for updates** opens a fixed address.
+- `POST /api/prefs` takes only `updateCheck` (a boolean) for it, behind the
+  usual guards; the last result is written by the server, never the page,
+  and a saved version that isn't valid is dropped on reading. In network
+  mode the page can't change it (no preferences there; `-update-check`).
+
 ## Known limits
 
 - Anyone who can read your terminal output, or your open browser tab's

@@ -10,6 +10,9 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/burrowscope/burrowscope/internal/update"
 )
 
 var vc = Recent{Server: "vc.example.com", Username: "admin@vsphere.local"}
@@ -256,5 +259,34 @@ func TestUnreadableFileIsNotReplaced(t *testing.T) {
 	}
 	if p, err := s.Get(); err != nil || p.Theme != "dark" || len(p.Recent) != 1 {
 		t.Errorf("the old prefs: %+v %v", p, err)
+	}
+}
+
+// The update check's on/off and last result are kept; a saved version
+// that isn't one is dropped on reading.
+func TestUpdateCheckIsKept(t *testing.T) {
+	s, path := newStore(t)
+	when := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	if err := s.Update(func(p *Prefs) {
+		p.UpdateCheck = true
+		p.Update = update.Saved{CheckedAt: when, Latest: "v1.0.1"}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := Open(path).Get()
+	if err != nil || !p.UpdateCheck || p.Update.Latest != "v1.0.1" || !p.Update.CheckedAt.Equal(when) {
+		t.Fatalf("read back: %+v %v", p, err)
+	}
+	if err := s.Update(func(p *Prefs) { p.Update.Latest = "<b>" }); !errors.Is(err, ErrInvalid) {
+		t.Errorf("saved a latest that isn't a version: %v", err)
+	}
+	writeFile(t, path, `{"version":1,"theme":"dark","recent":[],"updateCheck":true,"updateChecked":"2026-12-22T12:00:00Z","updateLatest":"v1.0.1; rm"}`)
+	if p, _ := s.Get(); !p.UpdateCheck || p.Update.Latest != "" || p.Theme != "dark" {
+		t.Errorf("a bad saved version: %+v", p)
+	}
+	// Off by default.
+	s2, _ := newStore(t)
+	if p, _ := s2.Get(); p.UpdateCheck {
+		t.Error("the update check is on by default")
 	}
 }

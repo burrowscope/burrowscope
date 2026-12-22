@@ -186,6 +186,17 @@ filled in; you choose what to send. **Copy address** copies the address
 instead, and **See the roadmap** opens what's planned in your browser.
 BurrowScope itself sends nothing.
 
+The **Updates** card shows your version. **Check for updates** opens the
+download page in your browser. **Check weekly for new versions** is off
+until you tick it: then, at most once a week, BurrowScope asks
+downloads.burrowscope.com for the latest version number (that request
+carries your IP address and BurrowScope's version, nothing else) and says
+when a newer one is out. The choice and the last answer are kept in the
+preferences file. On a server or in a container it is set with
+`-update-check` instead (on a desktop the flag turns it on at every start,
+whatever the box says). Only release builds check. A proxy set in
+`HTTPS_PROXY` is used, so it sees the request too.
+
 Tables show 500 rows at a time; use **Show more** at the bottom.
 
 ## Views

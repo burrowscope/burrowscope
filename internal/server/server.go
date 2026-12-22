@@ -34,6 +34,7 @@ import (
 	"github.com/burrowscope/burrowscope/internal/logbuf"
 	"github.com/burrowscope/burrowscope/internal/pins"
 	"github.com/burrowscope/burrowscope/internal/prefs"
+	"github.com/burrowscope/burrowscope/internal/update"
 	"github.com/burrowscope/burrowscope/internal/version"
 	"github.com/burrowscope/burrowscope/internal/vsphere"
 	"github.com/burrowscope/burrowscope/inventory"
@@ -109,6 +110,10 @@ type Config struct {
 	// the browser keeps them (its storage). Not used in network mode,
 	// where one list would show each user's servers to the others.
 	Prefs *prefs.Store
+	// Update is the opt-in weekly check for a newer version, run by the
+	// caller. Nil: no check (e.g. tests). With Prefs it is turned on and
+	// off from the app (saved in the preferences); else -update-check.
+	Update *update.Checker
 }
 
 // Server holds the current scan. At most one scan is loaded at a time.
@@ -163,8 +168,9 @@ type Server struct {
 	allowedList []string
 	imports     chan struct{} // maxImports slots
 
-	pins  *pins.Store  // nil: pins are not kept (see Config.Pins)
-	prefs *prefs.Store // nil: the browser keeps them (see Config.Prefs)
+	pins   *pins.Store  // nil: pins are not kept (see Config.Pins)
+	prefs  *prefs.Store // nil: the browser keeps them (see Config.Prefs)
+	update *update.Checker
 	// offered is the fingerprint of the untrusted certificate last shown
 	// for a server (by offerKey), so the user's "Trust and connect" can be
 	// told from a fingerprint the browser merely sent (see pinFor).
@@ -179,7 +185,7 @@ func New(cfg Config) *Server {
 		now = time.Now
 	}
 	s := &Server{auth: newAuth(cfg.Token, now(), cfg.OnTokenRotated, cfg.OnBootExpired), static: cfg.Static, log: cfg.Log, now: now, hosts: map[string]bool{}, origins: map[string]bool{},
-		imports: make(chan struct{}, maxImports), pins: cfg.Pins, prefs: cfg.Prefs, offered: map[string]string{}}
+		imports: make(chan struct{}, maxImports), pins: cfg.Pins, prefs: cfg.Prefs, update: cfg.Update, offered: map[string]string{}}
 	s.life, s.endLife = context.WithCancel(context.Background())
 	s.logs, s.onQuit, s.edition = cfg.Logs, cfg.OnQuit, cfg.Edition
 	s.lastSeen.Store(now().UnixNano())
@@ -464,6 +470,8 @@ type stateResponse struct {
 	// Prefs are the saved preferences when BurrowScope keeps them (see
 	// Config.Prefs); absent, the browser keeps them.
 	Prefs *prefs.Prefs `json:"prefs,omitempty"`
+	// Update is the weekly update check's state (see Config.Update).
+	Update *update.Status `json:"update,omitempty"`
 }
 
 type editionInfo struct {
@@ -495,6 +503,10 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 	if s.prefs != nil {
 		p := s.getPrefs()
 		resp.Prefs = &p
+	}
+	if s.update != nil {
+		st := s.update.Status()
+		resp.Update = &st
 	}
 	writeJSON(w, http.StatusOK, resp)
 }

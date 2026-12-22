@@ -22,6 +22,8 @@ const maxPrefsBody = 16 << 10
 type prefsUpdate struct {
 	Theme  *string         `json:"theme"`
 	Recent *[]prefs.Recent `json:"recent"`
+	// UpdateCheck turns the weekly update check on or off.
+	UpdateCheck *bool `json:"updateCheck"`
 }
 
 // getPrefs is the saved preferences; a file that can't be read gives the
@@ -54,7 +56,7 @@ func (s *Server) handleSetPrefs(w http.ResponseWriter, r *http.Request) {
 		if tooBig := (*http.MaxBytesError)(nil); errors.As(err, &tooBig) {
 			writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
 		} else {
-			writeError(w, http.StatusBadRequest, "preferences must be a theme and a Recent list of server and username")
+			writeError(w, http.StatusBadRequest, "preferences must be a theme, a Recent list of server and username, and the update check (true or false)")
 		}
 		return
 	}
@@ -81,11 +83,17 @@ func (s *Server) handleSetPrefs(w http.ResponseWriter, r *http.Request) {
 		if u.Recent != nil {
 			p.Recent = append([]prefs.Recent{}, *u.Recent...)
 		}
+		if u.UpdateCheck != nil {
+			p.UpdateCheck = *u.UpdateCheck
+		}
 	})
 	if err != nil {
 		s.log.Warn("could not save the preferences", "err", err)
 		writeError(w, http.StatusInternalServerError, "could not save the preferences")
 		return
+	}
+	if u.UpdateCheck != nil && s.update != nil {
+		s.update.SetEnabled(*u.UpdateCheck)
 	}
 	writeJSON(w, http.StatusOK, s.getPrefs())
 }

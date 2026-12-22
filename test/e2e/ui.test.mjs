@@ -507,6 +507,19 @@ test('Help & feedback: support and feature requests by email, nothing sent by th
   await page.click('button:text-is("See the roadmap")');
   for (let i = 0; i < 40 && !opened.length; i++) await page.waitForTimeout(50);
   assert.deepEqual(opened, ['https://burrowscope.com/roadmap/']);
+  // Updates: Check for updates opens the download page; the weekly check
+  // is off until turned on, and stays on (kept in the preferences file).
+  assert.match(await page.textContent('#support-updates + p'), /^You have BurrowScope \S+\.$/);
+  await page.click('button:text-is("Check for updates")');
+  for (let i = 0; i < 40 && opened.length < 2; i++) await page.waitForTimeout(50);
+  assert.deepEqual(opened.slice(1), ['https://burrowscope.com/download/']);
+  assert.equal(await page.isChecked('#update-check'), false, 'the weekly check is off by default');
+  await page.check('#update-check');
+  await page.waitForFunction(() => document.querySelector('#update-check')?.checked);
+  const st = await page.evaluate(async (h) => (await fetch('/api/state', { headers: h })).json(), { Authorization: 'Bearer ' + (await token()) });
+  assert.deepEqual([st.update.enabled, st.update.settable, st.prefs.updateCheck], [true, true, true]);
+  await page.uncheck('#update-check');
+  await page.waitForFunction(() => document.querySelector('#update-check') && !document.querySelector('#update-check').checked);
   await page.screenshot({ path: join(artifacts, 'help-feedback.png') });
   await page.click('.nav-home');
   await page.waitForSelector('text=Needs attention');

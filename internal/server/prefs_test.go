@@ -15,6 +15,7 @@ import (
 	"testing/fstest"
 
 	"github.com/burrowscope/burrowscope/internal/prefs"
+	"github.com/burrowscope/burrowscope/internal/update"
 	"github.com/burrowscope/burrowscope/web"
 )
 
@@ -97,22 +98,24 @@ func TestPrefsAreValidated(t *testing.T) {
 	s, path := newPrefsServer(t)
 	entry := `{"server":"vc.example.com","username":"u"}`
 	for name, body := range map[string]string{
-		"unknown theme":        `{"theme":"purple"}`,
-		"theme not a string":   `{"theme":1}`,
-		"empty theme":          `{"theme":""}`,
-		"six entries":          `{"recent":[` + strings.Repeat(entry+",", 5) + entry + `]}`,
-		"long server":          `{"recent":[{"server":"` + strings.Repeat("a.", 140) + `com","username":"u"}]}`,
-		"server with a path":   `{"recent":[{"server":"vc.example.com/x","username":"u"}]}`,
-		"server with a scheme": `{"recent":[{"server":"https://vc.example.com","username":"u"}]}`,
-		"odd server":           `{"recent":[{"server":"<img src=x>","username":"u"}]}`,
-		"no username":          `{"recent":[{"server":"vc.example.com","username":""}]}`,
-		"long username":        `{"recent":[{"server":"vc.example.com","username":"` + strings.Repeat("u", 257) + `"}]}`,
-		"control character":    `{"recent":[{"server":"vc.example.com","username":"a\u001bb"}]}`,
-		"a password":           `{"recent":[{"server":"vc.example.com","username":"u","password":"pw"}]}`,
-		"a fingerprint":        `{"recent":[{"server":"vc.example.com","username":"u","fingerprint":"AB:CD"}]}`,
-		"another field":        `{"theme":"dark","password":"pw"}`,
-		"not an object":        `["dark"]`,
-		"too large":            `{"theme":"dark"` + strings.Repeat(" ", maxPrefsBody) + `}`,
+		"unknown theme":         `{"theme":"purple"}`,
+		"theme not a string":    `{"theme":1}`,
+		"empty theme":           `{"theme":""}`,
+		"six entries":           `{"recent":[` + strings.Repeat(entry+",", 5) + entry + `]}`,
+		"long server":           `{"recent":[{"server":"` + strings.Repeat("a.", 140) + `com","username":"u"}]}`,
+		"server with a path":    `{"recent":[{"server":"vc.example.com/x","username":"u"}]}`,
+		"server with a scheme":  `{"recent":[{"server":"https://vc.example.com","username":"u"}]}`,
+		"odd server":            `{"recent":[{"server":"<img src=x>","username":"u"}]}`,
+		"no username":           `{"recent":[{"server":"vc.example.com","username":""}]}`,
+		"long username":         `{"recent":[{"server":"vc.example.com","username":"` + strings.Repeat("u", 257) + `"}]}`,
+		"control character":     `{"recent":[{"server":"vc.example.com","username":"a\u001bb"}]}`,
+		"a password":            `{"recent":[{"server":"vc.example.com","username":"u","password":"pw"}]}`,
+		"a fingerprint":         `{"recent":[{"server":"vc.example.com","username":"u","fingerprint":"AB:CD"}]}`,
+		"another field":         `{"theme":"dark","password":"pw"}`,
+		"not an object":         `["dark"]`,
+		"too large":             `{"theme":"dark"` + strings.Repeat(" ", maxPrefsBody) + `}`,
+		"update check a string": `{"updateCheck":"yes"}`,
+		"update result set":     `{"updateLatest":"v9.9.9"}`,
 	} {
 		if w := do(t, s, req{method: http.MethodPost, path: "/api/prefs", body: body}); w.Code < 400 || w.Code >= 500 {
 			t.Errorf("%s: %d %s, want a 4xx", name, w.Code, w.Body.String())
@@ -198,5 +201,50 @@ func TestRealPageCarriesTheTheme(t *testing.T) {
 	do(t, s, req{method: http.MethodPost, path: "/api/prefs", body: `{"theme":"light"}`})
 	if got := do(t, s, req{path: "/", noAuth: true}).Body.String(); !strings.Contains(got, ` data-prefs="server" data-theme="light">`) {
 		t.Errorf("page: %s", got)
+	}
+}
+
+// The weekly update check is turned on and off through the preferences;
+// the state shows it, and only its on/off can be set from the page.
+func TestUpdateCheckIsSetThroughThePrefs(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "burrowscope", "prefs.json")
+	checker := update.New(update.Options{Edition: "free", Current: "dev", Settable: true})
+	s := New(Config{
+		Port: testPort, Token: testToken, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Static: fstest.MapFS{"index.html": {Data: []byte(testIndex)}},
+		Prefs:  prefs.Open(path), Update: checker,
+	})
+	status := func() update.Status {
+		var st struct{ Update *update.Status }
+		if err := json.Unmarshal(do(t, s, req{path: "/api/state"}).Body.Bytes(), &st); err != nil || st.Update == nil {
+			t.Fatalf("state: %v %+v", err, st)
+		}
+		return *st.Update
+	}
+	if st := status(); st.Enabled || !st.Settable || st.Current != "dev" || st.Newer {
+		t.Fatalf("before: %+v", st)
+	}
+	if w := do(t, s, req{method: http.MethodPost, path: "/api/prefs", body: `{"updateCheck":true}`}); w.Code != http.StatusOK {
+		t.Fatalf("turn on: %d %s", w.Code, w.Body.String())
+	}
+	if st := status(); !st.Enabled {
+		t.Errorf("not on: %+v", st)
+	}
+	if p := statePrefs(t, s); p == nil || !p.UpdateCheck {
+		t.Errorf("not saved: %+v", p)
+	}
+	b, _ := os.ReadFile(path)
+	if !strings.Contains(string(b), `"updateCheck": true`) {
+		t.Errorf("prefs file: %s", b)
+	}
+	if w := do(t, s, req{method: http.MethodPost, path: "/api/prefs", body: `{"updateCheck":false}`}); w.Code != http.StatusOK || status().Enabled {
+		t.Errorf("turn off: %d %+v", w.Code, status())
+	}
+}
+
+func TestNoUpdateStatusWithoutAChecker(t *testing.T) {
+	s, _ := newPrefsServer(t)
+	if b := do(t, s, req{path: "/api/state"}).Body.String(); strings.Contains(b, `"update"`) {
+		t.Errorf("state has an update status: %s", b)
 	}
 }
