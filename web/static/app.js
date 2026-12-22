@@ -532,7 +532,7 @@ function footer() {
       signedIn && info?.network ? h('button', { type: 'button', class: 'quit-btn', onclick: onSignOut }, icon('exit', 15), 'Sign out') : null,
       signedIn && !info?.network ? h('button', { type: 'button', class: 'quit-btn', onclick: onQuit }, icon('power', 15), 'Quit') : null,
       // The licenses of the software built in, as their terms require.
-      h('button', { type: 'button', class: 'quit-btn', title: 'Licenses of the third-party software in BurrowScope', onclick: () => window.open('third-party-notices.txt', '_blank', 'noopener') }, 'Licenses'),
+      h('button', { type: 'button', class: 'quit-btn', title: 'Licenses of the third-party software in BurrowScope', onclick: () => window.open('third-party-notices.txt', '_blank', 'noopener') }, icon('info', 15), 'Licenses'),
       themeSwitch()));
 }
 

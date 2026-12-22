@@ -186,8 +186,13 @@ jobs:
         run: |
           [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] || { echo "::error::$GITHUB_REF_NAME is not vX.Y.Z or vX.Y.Z-rc.N"; exit 1; }
           test "$(git describe --tags --exact-match)" = "$GITHUB_REF_NAME"
+      # The version in the Windows programs' details (Properties > Details).
+      # It rewrites the committed .syso files, so the build is given the
+      # tag as its version (else git describe would add -dirty).
+      - name: Version in the Windows resources
+        run: make winres-version VERSION="$GITHUB_REF_NAME"
       - name: Build (Linux, Windows)
-        run: make linux windows
+        run: make linux windows VERSION="$GITHUB_REF_NAME"
       - name: jsign, checked against its pinned checksum
         run: |
           mkdir -p "$RUNNER_TEMP/tools"

@@ -56,6 +56,11 @@ Linux.
 - Windows: `go-winres` (pinned, installed by `make tools`) turns the `.ico`
   into `cmd/burrowscope/rsrc_windows_{amd64,arm64}.syso`. `go build` links
   those automatically for Windows targets.
+  They carry the product name, description and copyright; the committed
+  ones have no version. A release's version goes in at release time: the
+  release job runs `make winres-version VERSION=<tag>` (go-winres through
+  `go run`), then builds with that `VERSION`, so Properties > Details shows
+  it.
 - The generated files are committed, so builds need no extra tools. Run
   `make icons` only after changing the drawing.
 - Windows builds from `make windows` are GUI programs (`-H windowsgui`), so

@@ -50,6 +50,11 @@ To use another port, change both sides and the address:
 
 ## Notes
 
+- The weekly update check is off. To turn it on, add `-update-check` to the
+  command (the image keeps no preferences, so the box in Help & feedback
+  can't be ticked). It asks downloads.burrowscope.com for the latest version
+  number once a week, and once at each start.
+
 - The image starts BurrowScope with `-container` (and sets
   `BURROWSCOPE_CONTAINER=1`, which that flag requires). It listens on the
   container's own network at the `-addr` port (7600 unless you give one:

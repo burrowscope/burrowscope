@@ -18,7 +18,7 @@ GOWINRES_VERSION      := v0.3.3
 
 export CGO_ENABLED := 0
 
-.PHONY: help build run docker docker-images spdx-check notices notices-check demo demo-site demo-serve test cover e2e e2e-setup lint fmt fmt-check vet js-check sec vuln check tools icons linux mac windows cross dmg dmg-background release-files clean tidy
+.PHONY: help build run docker docker-images spdx-check notices notices-check demo demo-site demo-serve test cover e2e e2e-setup lint fmt fmt-check vet js-check sec vuln check tools icons winres-version linux mac windows cross dmg dmg-background release-files clean tidy
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  \033[36m%-11s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -115,11 +115,20 @@ tools: ## Install pinned analysis tools into ./bin
 
 # The generated icons and Windows resources are committed, so a plain
 # `go build` needs no tools. Rerun this only when the icon changes.
+WINRES_ARGS = simply --icon assets/icon/burrowscope.ico --arch amd64,arm64 --manifest cli \
+	--product-name BurrowScope --file-description "BurrowScope - read-only vSphere inventory" \
+	--original-filename burrowscope.exe --copyright "Copyright 2026 HNY Labs LLC" --out cmd/$(BINARY)/rsrc
 icons: ## Redraw the app icon and regenerate the Windows .syso resources
 	go run ./tools/mkicons -out assets/icon
-	$(BIN)/go-winres simply --icon assets/icon/burrowscope.ico --arch amd64,arm64 --manifest cli \
-		--product-name BurrowScope --file-description "BurrowScope - read-only vSphere inventory" \
-		--original-filename burrowscope.exe --copyright "Copyright 2026 HNY Labs LLC" --out cmd/$(BINARY)/rsrc
+	$(BIN)/go-winres $(WINRES_ARGS)
+
+# A release's Windows programs show its version in Properties > Details. The
+# committed .syso files have none (a plain go build needs no tools); the
+# release job runs this, then builds with VERSION=<the tag>, as rewriting
+# tracked files would make git describe add -dirty.
+winres-version: ## Release job only: put VERSION (a vX.Y.Z tag) into the Windows resources
+	@echo '$(VERSION)' | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$$' || (echo "VERSION $(VERSION) is not a release tag"; exit 1)
+	go run github.com/tc-hib/go-winres@$(GOWINRES_VERSION) $(WINRES_ARGS) --file-version $(MAC_VERSION) --product-version $(MAC_VERSION)
 
 # $(call cross_build,GOOS,GOARCH) builds dist/burrowscope-GOOS-GOARCH[.exe].
 # CGO is off, so every platform builds from any machine. Windows builds are
