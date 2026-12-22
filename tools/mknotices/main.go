@@ -152,7 +152,7 @@ func goEnv() (goroot, version string, err error) {
 // standard library and runtime are in every program), then each module.
 func render(header, goroot, goVersion string, mods []module) (string, error) {
 	var b strings.Builder
-	b.WriteString(strings.TrimRight(header, "\n"))
+	b.WriteString(strings.TrimRight(strings.ReplaceAll(header, "\r\n", "\n"), "\n"))
 	b.WriteString("\n")
 	goLicense, err := os.ReadFile(filepath.Join(goroot, "LICENSE")) // #nosec G304 -- the Go installation
 	if err != nil {

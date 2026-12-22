@@ -1,0 +1,4 @@
+# The third-party notices are built into the program (go:embed): the same
+# bytes on every checkout, Windows included, so `make notices-check` and the
+# embedded text never differ by line endings.
+notices/*.txt text eol=lf

@@ -36,7 +36,7 @@ func TestRender(t *testing.T) {
 	writeFiles(t, goroot, map[string]string{"LICENSE": "Go license\n"})
 	writeFiles(t, a, map[string]string{"LICENSE": "MIT A\r\n", "main.go": "package a", "LICENSE.go": "not a license"})
 	writeFiles(t, b, map[string]string{"LICENSE.txt": "Apache B", "NOTICE": "Notice B"})
-	got, err := render("Header\n\n", goroot, "go1.99", []module{{"a.example/a", "v1.0.0", a}, {"b.example/b", "v2.0.0", b}})
+	got, err := render("Header\r\n\r\n", goroot, "go1.99", []module{{"a.example/a", "v1.0.0", a}, {"b.example/b", "v2.0.0", b}})
 	if err != nil {
 		t.Fatal(err)
 	}
