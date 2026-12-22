@@ -236,3 +236,12 @@ func TestStatusSaysWhetherThisBuildChecks(t *testing.T) {
 		}
 	}
 }
+
+func TestStatusNamesTheHost(t *testing.T) {
+	if h := New(Options{Edition: "free", Current: "v1.0.0"}).Status().Host; h != "downloads.burrowscope.com" {
+		t.Errorf("default host %q", h)
+	}
+	if h := New(Options{Edition: "pro", Current: "v1.0.0", BaseURL: "https://downloads-pro.burrowscope.com/"}).Status().Host; h != "downloads-pro.burrowscope.com" {
+		t.Errorf("pro host %q", h)
+	}
+}

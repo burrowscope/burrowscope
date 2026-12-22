@@ -18,6 +18,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	neturl "net/url"
 	"regexp"
 	"strconv"
 	"sync"
@@ -114,16 +115,18 @@ type Status struct {
 	// release build, the only kind that checks.
 	Current    string `json:"current"`
 	Releasable bool   `json:"releasable"`
+	// Host is the host a check asks (the edition's downloads host).
+	Host string `json:"host"`
 }
 
 // Checker runs the weekly check while it is enabled.
 type Checker struct {
-	url, current string
-	client       *http.Client
-	log          *slog.Logger
-	now          func() time.Time
-	save         func(Saved) // nil: kept in memory only
-	settable     bool
+	url, host, current string
+	client             *http.Client
+	log                *slog.Logger
+	now                func() time.Time
+	save               func(Saved) // nil: kept in memory only
+	settable           bool
 
 	mu      sync.Mutex
 	enabled bool
@@ -141,7 +144,8 @@ type Options struct {
 	Saved    Saved
 	Save     func(Saved)
 	Log      *slog.Logger
-	// For tests: the base URL (default DownloadsURL), client and clock.
+	// BaseURL is where the edition's releases are (default DownloadsURL;
+	// Pro's are on their own host). Tests point it at a test server.
 	BaseURL string
 	Client  *http.Client
 	Now     func() time.Time
@@ -174,16 +178,23 @@ func New(o Options) *Checker {
 	if !ValidLatest(saved.Latest) || saved.CheckedAt.After(now()) {
 		saved = Saved{}
 	}
-	return &Checker{url: base + o.Edition + "/latest/VERSION", current: o.Current, client: &c, log: log, now: now,
+	host := base
+	if u, err := neturl.Parse(base); err == nil && u.Host != "" {
+		host = u.Host
+	}
+	return &Checker{url: base + o.Edition + "/latest/VERSION", host: host, current: o.Current, client: &c, log: log, now: now,
 		save: o.Save, settable: o.Settable, enabled: o.Enabled, saved: saved, wake: make(chan struct{}, 1)}
 }
+
+// URL is the address a check asks.
+func (c *Checker) URL() string { return c.url }
 
 // Status is the check's state for the app.
 func (c *Checker) Status() Status {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return Status{Enabled: c.enabled, Settable: c.settable, Latest: c.saved.Latest,
-		Newer: Newer(c.saved.Latest, c.current), Current: c.current, Releasable: Releasable(c.current)}
+		Newer: Newer(c.saved.Latest, c.current), Current: c.current, Releasable: Releasable(c.current), Host: c.host}
 }
 
 // SetEnabled turns the weekly check on or off; on, it runs at once if one

@@ -540,7 +540,9 @@ is accepted. XLSX is already a zip and isn't compressed again.
   release build (`vX.Y.Z` or `vX.Y.Z-rc.N`) checks; a development build,
   or a local build after a tag, never does.
 - At most once a week (a day after a failure) it sends one `GET` to
-  `https://downloads.burrowscope.com/<edition>/latest/VERSION`: no cookie,
+  `<edition downloads>/<edition>/latest/VERSION` (the free edition's
+  `https://downloads.burrowscope.com/free/latest/VERSION`; Pro's own host,
+  `edition.Edition.Downloads`; fixed in the build, never from input): no cookie,
   no query, the User-Agent `BurrowScope/<version>`. That, and the IP
   address, is all the request tells the server (and a proxy, if
   `HTTPS_PROXY` sets one: Go's default transport uses it).

@@ -1175,7 +1175,7 @@ function updatesCard() {
     // No checker (the demo): just the button, nothing to turn on.
     up ? h('p', { class: 'muted small' }, !up.settable
       ? 'On this server it is set when BurrowScope starts (-update-check).'
-      : 'Off unless you turn it on. Once a week BurrowScope then asks downloads.burrowscope.com for the latest version number; the request carries only your IP address and BurrowScope’s version.') : null,
+      : 'Off unless you turn it on. Once a week BurrowScope then asks ' + (up.host || 'downloads.burrowscope.com') + ' for the latest version number; the request carries only your IP address and BurrowScope’s version.') : null,
     up && !up.releasable ? h('p', { class: 'muted small' }, 'This is a development build: it never checks.') : null);
 }
 

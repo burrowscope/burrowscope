@@ -33,6 +33,10 @@ type Edition struct {
 	Name string
 	// Ext adds the edition's features; nil for the free edition.
 	Ext Extension
+	// Downloads is where the edition's releases are published (its
+	// <name>/latest/VERSION is what the opt-in update check reads). Empty:
+	// the free edition's, https://downloads.burrowscope.com/.
+	Downloads string
 }
 
 // Free is the free edition.

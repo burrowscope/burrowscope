@@ -297,7 +297,7 @@ func openPrefs(container bool, log *slog.Logger) *prefs.Store {
 // preferences are kept (local mode), the user turned it on in the app;
 // the last result is kept there too, so a check runs at most weekly.
 func startUpdateCheck(ctx context.Context, ed edition.Edition, on bool, store *prefs.Store, log *slog.Logger) *update.Checker {
-	o := update.Options{Edition: strings.ToLower(ed.Name), Current: version.Version, Enabled: on, Log: log}
+	o := update.Options{Edition: strings.ToLower(ed.Name), Current: version.Version, Enabled: on, Log: log, BaseURL: ed.Downloads}
 	if store != nil {
 		p, _ := store.Get() // unreadable: the defaults (the server logs why)
 		o.Settable, o.Enabled, o.Saved = true, on || p.UpdateCheck, p.Update
