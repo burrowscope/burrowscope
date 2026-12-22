@@ -2,7 +2,8 @@
 
 BINARY   := burrowscope
 PKG      := github.com/burrowscope/burrowscope
-VERSION  ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+# Only [A-Za-z0-9._+-]: a tag name is otherwise shell text in the recipes.
+VERSION  ?= $(or $(shell git describe --tags --always --dirty 2>/dev/null | tr -cd 'A-Za-z0-9._+-'),dev)
 COMMIT   ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 LDFLAGS  := -s -w -X $(PKG)/internal/version.Version=$(VERSION) -X $(PKG)/internal/version.Commit=$(COMMIT)
 DIST     := dist
@@ -210,7 +211,7 @@ $(DMG_VENV)/bin/dmgbuild: packaging/macos/dmg/requirements.txt
 	@$(DMG_PYTHON) -c 'import sys; sys.exit(sys.version_info < (3, 11))' || { echo "make dmg needs Python 3.11 or later: brew install python, or DMG_PYTHON=/path/to/python3.12"; exit 1; }
 	rm -rf $(DMG_VENV)
 	$(DMG_PYTHON) -m venv $(DMG_VENV)
-	$(DMG_VENV)/bin/pip install -q --require-hashes --no-deps -r packaging/macos/dmg/requirements.txt
+	$(DMG_VENV)/bin/pip install -q --require-hashes --no-deps --only-binary=:all: -r packaging/macos/dmg/requirements.txt
 
 # $(call dmg,GOARCH) makes dist/burrowscope-darwin-GOARCH.dmg from the app
 # `make mac` left in dist/pkg (the release job signs it there first).

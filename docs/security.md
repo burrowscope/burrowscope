@@ -357,6 +357,12 @@ is accepted. XLSX is already a zip and isn't compressed again.
   from sleep doesn't trigger it) and no scan or datastore listing is
   running. A reissued private link is shown in a message box. Then it
   can't be left running unseen after the last tab closes.
+- `/third-party-notices.txt` (the footer's **Licenses**) needs no token,
+  like the app's own files: it is public, constant text (`notices.Text`,
+  embedded at build; Pro sets its own before the server starts), served
+  GET/HEAD only as `text/plain` with `nosniff`, behind the Host check and
+  the security headers. The button opens it with `window.open` on that
+  relative path.
 
 ### Credentials
 - The password is sent once, in the connect request body, and used for the
@@ -475,6 +481,16 @@ is accepted. XLSX is already a zip and isn't compressed again.
   reproducible with `make icons`. The manifest requests no elevation
   (`asInvoker`). The macOS `.app` launcher only runs `open -a Terminal` on
   the binary inside the bundle.
+- Releases (`ci.yml`, a `v*` tag, the `release` environment): every job
+  checks that the tag is `vX.Y.Z[-rc.N]`, on `main`, and the checked-out
+  commit's. Third-party tools never run where a signing secret can be
+  reached: the release's version goes into the Windows resources in a
+  separate `winres` job (go-winres) with no secrets, no OIDC token and no
+  environment, and the signing job takes only its `.syso` files; on macOS
+  the Apple secrets are only in the two signing steps, and the `.dmg`
+  tools (dmgbuild, pinned wheels with hashes, `--only-binary`) run between
+  them without them. The Makefile keeps only `[A-Za-z0-9._+-]` of `git
+  describe`, so a tag name can't become shell text in a recipe.
 
 ### Preferences
 - Local mode keeps the theme and **Recent** (the last 5 servers and

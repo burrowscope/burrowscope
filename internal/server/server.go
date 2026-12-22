@@ -171,6 +171,9 @@ type Server struct {
 	pins   *pins.Store  // nil: pins are not kept (see Config.Pins)
 	prefs  *prefs.Store // nil: the browser keeps them (see Config.Prefs)
 	update *update.Checker
+	// prefsMu orders saves of the preferences with the update check's
+	// on/off (see handleSetPrefs).
+	prefsMu sync.Mutex
 	// offered is the fingerprint of the untrusted certificate last shown
 	// for a server (by offerKey), so the user's "Trust and connect" can be
 	// told from a fingerprint the browser merely sent (see pinFor).

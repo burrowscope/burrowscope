@@ -156,10 +156,41 @@ jobs:
   # A release candidate (vX.Y.Z-rc.N) does all of it but goes to
   # free/vX.Y.Z-rc.N/ only, never latest/: a rehearsal to check the signed
   # files before the real tag.
+  # The Windows resources with the tag's version, by go-winres (third-party
+  # code): in a job of its own, with no secrets, no OIDC token and no
+  # release environment, so that code can't reach the signing. The release
+  # job takes only its .syso files.
+  winres:
+    name: Release (Windows resources)
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [check, e2e, native]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: The tag is a release version
+        run: '[[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] || { echo "::error::$GITHUB_REF_NAME is not vX.Y.Z or vX.Y.Z-rc.N"; exit 1; }'
+      - name: Version in the Windows resources
+        run: make winres-version VERSION="$GITHUB_REF_NAME"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: winres
+          path: cmd/burrowscope/rsrc_windows_*.syso
+          if-no-files-found: error
+          retention-days: 1
+
   release:
     name: Release (Linux, Windows)
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [check, e2e, native]
+    needs: [check, e2e, native, winres]
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     environment: release
@@ -182,15 +213,19 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - name: The tag is a release version, and this commit's
+      - name: The tag is a release version, on main, and this commit's
         run: |
           [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] || { echo "::error::$GITHUB_REF_NAME is not vX.Y.Z or vX.Y.Z-rc.N"; exit 1; }
+          git merge-base --is-ancestor HEAD origin/main || { echo "::error::$GITHUB_REF_NAME is not on main"; exit 1; }
           test "$(git describe --tags --exact-match)" = "$GITHUB_REF_NAME"
-      # The version in the Windows programs' details (Properties > Details).
-      # It rewrites the committed .syso files, so the build is given the
-      # tag as its version (else git describe would add -dirty).
-      - name: Version in the Windows resources
-        run: make winres-version VERSION="$GITHUB_REF_NAME"
+      # The version in the Windows programs' details (Properties > Details),
+      # made by the winres job: go-winres never runs where signing can.
+      # The .syso files replace the committed ones, so the build is given
+      # the tag as its version (else git describe would add -dirty).
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: winres
+          path: cmd/burrowscope
       - name: Build (Linux, Windows)
         run: make linux windows VERSION="$GITHUB_REF_NAME"
       - name: jsign, checked against its pinned checksum
@@ -258,22 +293,28 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13' # dmgbuild needs 3.11+
-      - name: The tag is this commit's
-        run: test "$(git describe --tags --exact-match)" = "$GITHUB_REF_NAME"
+      - name: The tag is a release version, on main, and this commit's
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] || { echo "::error::$GITHUB_REF_NAME is not vX.Y.Z or vX.Y.Z-rc.N"; exit 1; }
+          git merge-base --is-ancestor HEAD origin/main || { echo "::error::$GITHUB_REF_NAME is not on main"; exit 1; }
+          test "$(git describe --tags --exact-match)" = "$GITHUB_REF_NAME"
       - name: Build the apps
         run: make mac
-      - name: Sign, notarize and staple the apps, then the .dmg installers
-        # Apple's own tools on the macOS runner: codesign (from a throwaway
-        # keychain holding the Developer ID .p12, deleted at the end),
-        # notarytool, stapler. (rcodesign, tried first, made .dmg
-        # signatures codesign rejected: v1.0.0-rc.4 and rc.5.)
+      # Apple's own tools on the macOS runner: codesign (from a throwaway
+      # keychain holding the Developer ID .p12, deleted at the end of each
+      # step), notarytool, stapler. (rcodesign, tried first, made .dmg
+      # signatures codesign rejected: v1.0.0-rc.4 and rc.5.) The secrets
+      # are only in the two signing steps: the .dmg tools (dmgbuild, from
+      # PyPI) run between them without them.
+      - name: Sign, notarize and staple the apps
         env:
+          SIGN_WHAT: apps
           APPLE_P12_BASE64: ${{ secrets.APPLE_P12_BASE64 }}
           APPLE_P12_PASSWORD: ${{ secrets.APPLE_P12_PASSWORD }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
-        run: |
+        run: &apple-sign |
           for name in APPLE_P12_BASE64 APPLE_P12_PASSWORD ASC_ISSUER_ID ASC_KEY_ID ASC_KEY_P8; do
             [ -n "${!name}" ] || { echo "::error::The secret $name is empty or missing in the release environment"; exit 1; }
           done
@@ -317,30 +358,47 @@ jobs:
             done
           }
 
-          # The apps where `make mac` left them: the executable is the Go
-          # program itself (one Mach-O), with the hardened runtime that
-          # notarization requires. Notarized, then the ticket stapled to
-          # the app, so the app opens offline once copied out of the .dmg.
           ids=()
-          for arch in amd64 arm64; do
-            app="dist/pkg/darwin-$arch/BurrowScope.app"
-            sign --options runtime "$app"
-            ditto -c -k --keepParent "$app" "$RUNNER_TEMP/notarize-$arch.zip"
-            ids+=("$(submit "$RUNNER_TEMP/notarize-$arch.zip")")
-          done
-          wait_all "${ids[@]}"
-          for arch in amd64 arm64; do xcrun stapler staple "dist/pkg/darwin-$arch/BurrowScope.app"; done
-
-          # The drag-to-Applications installers from the signed apps, then
-          # each .dmg signed, notarized and stapled itself.
-          make dmg
-          ids=()
-          for arch in amd64 arm64; do
-            sign "dist/burrowscope-darwin-$arch.dmg"
-            ids+=("$(submit "dist/burrowscope-darwin-$arch.dmg")")
-          done
-          wait_all "${ids[@]}"
-          for arch in amd64 arm64; do xcrun stapler staple "dist/burrowscope-darwin-$arch.dmg"; done
+          case "$SIGN_WHAT" in
+            apps)
+              # The apps where `make mac` left them: the executable is the Go
+              # program itself (one Mach-O), with the hardened runtime that
+              # notarization requires. Notarized, then the ticket stapled to
+              # the app, so the app opens offline once copied out of the .dmg.
+              for arch in amd64 arm64; do
+                app="dist/pkg/darwin-$arch/BurrowScope.app"
+                sign --options runtime "$app"
+                ditto -c -k --keepParent "$app" "$RUNNER_TEMP/notarize-$arch.zip"
+                ids+=("$(submit "$RUNNER_TEMP/notarize-$arch.zip")")
+              done
+              wait_all "${ids[@]}"
+              for arch in amd64 arm64; do xcrun stapler staple "dist/pkg/darwin-$arch/BurrowScope.app"; done
+              ;;
+            dmgs)
+              # Each .dmg (made from the signed apps) signed, notarized and
+              # stapled itself.
+              for arch in amd64 arm64; do
+                sign "dist/burrowscope-darwin-$arch.dmg"
+                ids+=("$(submit "dist/burrowscope-darwin-$arch.dmg")")
+              done
+              wait_all "${ids[@]}"
+              for arch in amd64 arm64; do xcrun stapler staple "dist/burrowscope-darwin-$arch.dmg"; done
+              ;;
+            *) echo "::error::SIGN_WHAT must be apps or dmgs"; exit 1 ;;
+          esac
+      # The drag-to-Applications installers from the signed apps, with no
+      # secret in reach: dmgbuild and its pinned, hashed wheels.
+      - name: Build the .dmg installers
+        run: make dmg
+      - name: Sign, notarize and staple the .dmg installers
+        env:
+          SIGN_WHAT: dmgs
+          APPLE_P12_BASE64: ${{ secrets.APPLE_P12_BASE64 }}
+          APPLE_P12_PASSWORD: ${{ secrets.APPLE_P12_PASSWORD }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: *apple-sign
       - name: Check the signatures and the stapled tickets
         # Apple's own tools, not spctl: runners may have Gatekeeper's
         # assessments off, and spctl then accepts anything.

@@ -76,6 +76,10 @@ func (s *Server) handleSetPrefs(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	// The file and the running check change together: two pages saving at
+	// once can't leave the file saying one thing and the check another.
+	s.prefsMu.Lock()
+	defer s.prefsMu.Unlock()
 	err := s.prefs.Update(func(p *prefs.Prefs) {
 		if u.Theme != nil {
 			p.Theme = *u.Theme
