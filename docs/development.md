@@ -58,9 +58,10 @@ Linux.
   those automatically for Windows targets.
   They carry the product name, description and copyright; the committed
   ones have no version. A release's version goes in at release time: the
-  release job runs `make winres-version VERSION=<tag>` (go-winres through
-  `go run`), then builds with that `VERSION`, so Properties > Details shows
-  it.
+  separate `winres` job (no secrets) runs `make winres-version
+  VERSION=<tag>` (go-winres through `go run`), and the signing job checks
+  the `.syso` files hold only resources, then builds with that `VERSION`,
+  so Properties > Details shows it.
 - The generated files are committed, so builds need no extra tools. Run
   `make icons` only after changing the drawing.
 - Windows builds from `make windows` are GUI programs (`-H windowsgui`), so
@@ -143,7 +144,11 @@ request, except those that only change Markdown files or `docs/`
 | Lint, security scans, tests | `make tools check` on Linux, and the container image built and run locked down |
 | Browser end-to-end | `make e2e` with headless Chromium on Linux; screenshots uploaded on failure |
 | Test on Windows | `go vet` + `go test` natively, including the Windows exclusive-bind test |
-| Release binaries | Only for a `v*` tag or a manual run (Actions → CI → Run workflow): `make cross`, uploaded as the `burrowscope-binaries` artifact (14 days): binaries, Linux tarballs and macOS `.app` zips |
+| Release binaries (unsigned) | By hand only (Actions → CI → Run workflow): `make cross`, uploaded as the `burrowscope-binaries` artifact (14 days) |
+| Release (Windows resources) | A `v*` tag: `make winres-version` (go-winres) puts the tag's version in the `.syso` files, with no secrets, no OIDC token and no environment |
+| Release (Linux, Windows) | A `v*` tag, in the `release` environment (your approval, then signing): the tag must be `vX.Y.Z[-rc.N]`, on `main` and this commit's; the `.syso` files are checked to hold only resources; `make linux windows`, the `.exe` signed (Azure Artifact Signing) |
+| Release (macOS .dmg) | A `v*` tag, `release` environment: the apps signed, notarized and stapled; `make dmg` with no secrets in reach; the `.dmg` signed, notarized and stapled |
+| Release (SHA256SUMS, upload) | After both: the two artifacts by name, SHA256SUMS and VERSION, uploaded to downloads.burrowscope.com (`free/vX.Y.Z/`, and `free/latest/` unless `-rc.N`) |
 
 `.github/workflows/macos.yml` runs `go vet` + `go test` on macOS every
 Monday and by hand. Not on every push: macOS minutes count ten times.
@@ -155,9 +160,8 @@ Hardening:
 
 Bump the SHAs deliberately, with the matching version tag in the comment.
 
-Cost note: on a private repo, macOS minutes count 10× and Windows 2×
-against the Actions allowance. Drop the `native` job from PRs if minutes
-get tight.
+Cost note: this repo is public, so its Actions minutes are free; on a
+private one macOS minutes count 10× and Windows 2×.
 
 ## Conventions
 

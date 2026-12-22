@@ -1,0 +1,8 @@
+CA certificates in this image
+
+/etc/ssl/certs/ca-certificates.crt is Mozilla's CA certificate store, as
+packaged by Alpine Linux (ca-certificates). It lets BurrowScope verify a
+vCenter's publicly trusted certificate. Mozilla publishes it under the
+Mozilla Public License 2.0 (MPL-2.0.txt, beside this file). Source:
+https://wiki.mozilla.org/CA/Included_Certificates and
+https://pkgs.alpinelinux.org/packages?name=ca-certificates

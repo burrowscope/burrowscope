@@ -159,6 +159,8 @@ demo data**.
   network mode and in a container).
 - **Quit** — in the footer. Stops BurrowScope, the same as Ctrl+C in its
   terminal.
+- **Licenses** — in the footer: the licenses of the third-party software
+  built into BurrowScope (also `burrowscope -notices`).
 - **Quit** and **Disconnect/Close** ask first, in a dialog inside the page,
   because unsaved scan data is lost. **Cancel** (the default) or Esc keeps
   everything as it was.

@@ -30,6 +30,9 @@ LABEL org.opencontainers.image.title="BurrowScope" \
 # self-signed ones are pinned in the app as usual.
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /out/burrowscope /burrowscope
+# The licenses of what the image holds: BurrowScope's, the software built
+# into it (also burrowscope -notices) and the CA certificates' (MPL-2.0).
+COPY LICENSE.md notices/THIRD_PARTY_NOTICES.txt packaging/licenses/MPL-2.0.txt packaging/licenses/ca-certificates.txt /licenses/
 USER 65532:65532
 # Opts in to -container (see app/app.go). Run with -p 127.0.0.1:…, never
 # with --network host: container mode listens on every interface it sees.

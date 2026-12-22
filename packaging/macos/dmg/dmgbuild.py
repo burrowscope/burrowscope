@@ -10,7 +10,7 @@ import os.path
 app = defines["app"]  # noqa: F821 (dmgbuild provides `defines`)
 appname = os.path.basename(app)
 
-format = "ULFO"  # LZFSE, macOS 10.11 and later (BurrowScope needs 12)
+format = "ULFO"  # LZFSE, macOS 10.11 and later (BurrowScope needs 13)
 files = [app]
 symlinks = {"Applications": "/Applications"}
 icon = defines["icon"]  # noqa: F821 (the volume's icon)

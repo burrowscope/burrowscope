@@ -1,4 +1,5 @@
 <!-- SPDX-FileCopyrightText: 2026 HNY Labs LLC; SPDX-License-Identifier: FSL-1.1-ALv2 -->
+<!-- For the maintainer's own changes: BurrowScope doesn't accept outside pull requests (see CONTRIBUTING.md). Please open an issue instead. -->
 ## What this changes, and why
 
 ## Checks
