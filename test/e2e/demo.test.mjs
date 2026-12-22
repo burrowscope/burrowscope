@@ -181,6 +181,21 @@ test('the sample data failing to load once can be retried', async () => {
   }
 });
 
+test('the demo has Check for updates but no weekly check to turn on', async () => {
+  const p = await browser.newPage();
+  try {
+    await p.goto(base + '#/support');
+    await p.waitForSelector('#support-updates');
+    assert.equal(await p.locator('button:text-is("Check for updates")').count(), 1);
+    assert.equal(await p.locator('#update-check').count(), 0);
+    const card = await p.textContent('#support-updates + p');
+    assert.match(card, /^You have BurrowScope /);
+    assert.doesNotMatch(await p.textContent('main'), /weekly update check|Off unless you turn it on/);
+  } finally {
+    await p.close();
+  }
+});
+
 test('the demo banner never covers the footer', async () => {
   for (const width of [390, 900]) {
     const p = await browser.newPage({ viewport: { width, height: 800 } });

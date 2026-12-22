@@ -1172,9 +1172,10 @@ function updatesCard() {
     up ? h('label', { class: 'update-check' },
       h('input', { type: 'checkbox', id: 'update-check', checked: up.enabled, disabled: !up.settable, onchange: (e) => setUpdateCheck(e.target.checked) }),
       ' Check weekly for new versions') : null,
-    h('p', { class: 'muted small' }, up && !up.settable
+    // No checker (the demo): just the button, nothing to turn on.
+    up ? h('p', { class: 'muted small' }, !up.settable
       ? 'On this server it is set when BurrowScope starts (-update-check).'
-      : 'Off unless you turn it on. Once a week BurrowScope then asks downloads.burrowscope.com for the latest version number; the request carries only your IP address and BurrowScope’s version.'),
+      : 'Off unless you turn it on. Once a week BurrowScope then asks downloads.burrowscope.com for the latest version number; the request carries only your IP address and BurrowScope’s version.') : null,
     up && !up.releasable ? h('p', { class: 'muted small' }, 'This is a development build: it never checks.') : null);
 }
 
@@ -1196,7 +1197,7 @@ function renderSupport() {
       h('div', { class: 'stack-6' },
         h('div', { class: 'muted small' }, APP_GROUP),
         h('h1', {}, 'Help & feedback'),
-        h('p', { class: 'muted desc' }, 'Questions, problems or ideas: write to us. BurrowScope sends nothing on its own (unless you turn on the weekly update check below). These buttons open your email app, and you choose what to send.'))),
+        h('p', { class: 'muted desc' }, 'Questions, problems or ideas: write to us. BurrowScope sends nothing on its own' + (state.info?.update ? ' (unless you turn on the weekly update check below)' : '') + '. These buttons open your email app, and you choose what to send.'))),
     h('div', { class: 'support-grid' },
       h('section', { class: 'panel support-card stack-12', 'aria-labelledby': 'support-help' },
         h('h2', { id: 'support-help' }, 'Get help'),
