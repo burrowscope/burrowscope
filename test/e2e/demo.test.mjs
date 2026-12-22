@@ -190,10 +190,13 @@ test('the demo banner never covers the footer', async () => {
       await p.waitForSelector('.demo-banner');
       await p.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
       const banner = await p.locator('.demo-banner').boundingBox();
-      for (const sel of ['.quit-btn', '.theme-switch']) {
-        const b = await p.locator(sel).boundingBox();
+      // Every control in the footer: Quit, Licenses, the theme switch.
+      const controls = p.locator('.footer-actions > *');
+      assert.ok(await controls.count() >= 3, 'footer controls');
+      for (let i = 0; i < await controls.count(); i++) {
+        const b = await controls.nth(i).boundingBox();
         const overlap = b.y < banner.y + banner.height && banner.y < b.y + b.height && b.x < banner.x + banner.width && banner.x < b.x + b.width;
-        assert.ok(!overlap, `${width}px: ${sel} ${JSON.stringify(b)} under the banner ${JSON.stringify(banner)}`);
+        assert.ok(!overlap, `${width}px: footer control ${i} ${JSON.stringify(b)} under the banner ${JSON.stringify(banner)}`);
       }
     } finally {
       await p.close();

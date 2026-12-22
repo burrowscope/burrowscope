@@ -323,6 +323,12 @@ test('the free edition shows Pro features as placeholders that explain themselve
   const cmp = await fetch(origin + '/api/compare', { method: 'POST', headers, body: '{}' });
   assert.deepEqual({ edition: st.edition, compare: cmp.status }, { edition: { name: 'Free' }, compare: 404 });
   assert.match(await page.textContent('.footer'), /^BurrowScope \S/);
+  // The footer's Licenses button opens the third-party notices, served as
+  // plain text without a token.
+  const [notes] = await Promise.all([page.waitForEvent('popup'), page.click('.footer button:has-text("Licenses")')]);
+  await notes.waitForLoadState();
+  assert.match(await notes.textContent('body'), /^BurrowScope\n[\s\S]*github\.com\/vmware\/govmomi/);
+  await notes.close();
   // The other Pro features sit in the menus with a Pro tag, and explain themselves.
   await page.click('.topbar .more-btn');
   for (const f of ['History…', 'Add vCenter…', 'Schedules…']) {

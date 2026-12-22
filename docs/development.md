@@ -171,6 +171,13 @@ get tight.
   with the SPDX header (`SPDX-FileCopyrightText` and
   `SPDX-License-Identifier: FSL-1.1-ALv2`); `make spdx-check`, part of
   `make check`, fails without it.
+- Third-party notices: `notices/THIRD_PARTY_NOTICES.txt` holds the license of
+  every module compiled into the program (on Linux, macOS and Windows) and
+  Go's, written by `tools/mknotices`. After adding or updating a dependency,
+  or a new Go version, run `make notices`; `make notices-check`, part of
+  `make check`, fails while it is out of date. It is built into the program
+  (`-notices`, `/third-party-notices.txt`, the footer's Licenses) and packed
+  into the Linux tarball and the Mac app beside `LICENSE.md`.
 - Commit messages use [scoped commits](https://scopedcommits.com/):
   `server: reject cross-site requests`.
 

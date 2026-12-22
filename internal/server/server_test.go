@@ -24,6 +24,7 @@ import (
 	"github.com/burrowscope/burrowscope/internal/pins"
 	"github.com/burrowscope/burrowscope/internal/vsphere"
 	"github.com/burrowscope/burrowscope/inventory"
+	"github.com/burrowscope/burrowscope/notices"
 )
 
 const (
@@ -124,6 +125,20 @@ func TestStaticNeedsNoTokenButAPIDoes(t *testing.T) {
 	}
 	if w := do(t, s, req{path: "/api/state"}); w.Code != http.StatusOK {
 		t.Errorf("valid token: %d, want 200", w.Code)
+	}
+}
+
+func TestThirdPartyNoticesArePublicText(t *testing.T) {
+	s := newTestServer(t)
+	w := do(t, s, req{path: "/third-party-notices.txt", noAuth: true})
+	if w.Code != http.StatusOK || w.Body.String() != notices.Text || !strings.HasPrefix(notices.Text, "BurrowScope\n") {
+		t.Errorf("notices: %d %.60q", w.Code, w.Body.String())
+	}
+	if ct := w.Header().Get("Content-Type"); ct != "text/plain; charset=utf-8" {
+		t.Errorf("Content-Type %q", ct)
+	}
+	if w := do(t, s, req{method: http.MethodPost, path: "/third-party-notices.txt", noAuth: true}); w.Code != http.StatusMethodNotAllowed {
+		t.Errorf("POST: %d, want 405", w.Code)
 	}
 }
 

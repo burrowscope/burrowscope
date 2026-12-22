@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -36,6 +37,7 @@ import (
 	"github.com/burrowscope/burrowscope/internal/version"
 	"github.com/burrowscope/burrowscope/internal/vsphere"
 	"github.com/burrowscope/burrowscope/inventory"
+	"github.com/burrowscope/burrowscope/notices"
 	"github.com/burrowscope/burrowscope/report"
 )
 
@@ -253,6 +255,9 @@ func (s *Server) Handler() http.Handler {
 	// The app's static files hold no data, so they need no token; every
 	// piece of inventory comes from the guarded API.
 	root.Handle("/", getOnly(http.FileServerFS(s.static)))
+	// The licenses of the software built in: public text, like the app's
+	// files (notices.Text, which an edition may replace).
+	root.Handle("/third-party-notices.txt", getOnly(http.HandlerFunc(handleNotices)))
 	if s.prefs != nil {
 		root.HandleFunc("GET /{$}", s.handleIndex)
 	}
@@ -297,6 +302,12 @@ func (s *Server) Close(ctx context.Context) {
 			s.log.Warn("vSphere logout failed", "err", err)
 		}
 	}
+}
+
+// handleNotices serves the third-party notices as plain text.
+func handleNotices(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	_, _ = io.WriteString(w, notices.Text)
 }
 
 func getOnly(next http.Handler) http.Handler {

@@ -18,7 +18,7 @@ GOWINRES_VERSION      := v0.3.3
 
 export CGO_ENABLED := 0
 
-.PHONY: help build run docker docker-images spdx-check demo demo-site demo-serve test cover e2e e2e-setup lint fmt fmt-check vet js-check sec vuln check tools icons linux mac windows cross dmg dmg-background release-files clean tidy
+.PHONY: help build run docker docker-images spdx-check notices notices-check demo demo-site demo-serve test cover e2e e2e-setup lint fmt fmt-check vet js-check sec vuln check tools icons linux mac windows cross dmg dmg-background release-files clean tidy
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  \033[36m%-11s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -94,7 +94,17 @@ spdx-check: ## Fail if a source file has no SPDX license header
 	@missing=$$(git ls-files '*.go' '*.js' '*.mjs' '*.css' '*.sh' '*.html' | xargs grep -L 'SPDX-License-Identifier'); \
 		if [ -n "$$missing" ]; then echo "missing SPDX header (see CONTRIBUTING.md):"; echo "$$missing"; exit 1; fi
 
-check: fmt-check vet js-check spdx-check lint sec vuln test ## Everything CI runs
+# The third-party notices (notices/THIRD_PARTY_NOTICES.txt) list the license of
+# every module compiled into the program, and Go's. Committed, built into
+# the program (-notices, /third-party-notices.txt) and packed beside it.
+NOTICES_ARGS := -pkg ./cmd/$(BINARY) -header notices/header.txt -out notices/THIRD_PARTY_NOTICES.txt
+notices: ## Rewrite notices/THIRD_PARTY_NOTICES.txt (after a dependency or Go update)
+	go run ./tools/mknotices $(NOTICES_ARGS)
+
+notices-check: ## Fail if notices/THIRD_PARTY_NOTICES.txt is out of date
+	go run ./tools/mknotices $(NOTICES_ARGS) -check
+
+check: fmt-check vet js-check spdx-check notices-check lint sec vuln test ## Everything CI runs
 
 tools: ## Install pinned analysis tools into ./bin
 	GOBIN=$(BIN) go install github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VERSION)
@@ -109,7 +119,7 @@ icons: ## Redraw the app icon and regenerate the Windows .syso resources
 	go run ./tools/mkicons -out assets/icon
 	$(BIN)/go-winres simply --icon assets/icon/burrowscope.ico --arch amd64,arm64 --manifest cli \
 		--product-name BurrowScope --file-description "BurrowScope - read-only vSphere inventory" \
-		--original-filename burrowscope.exe --out cmd/$(BINARY)/rsrc
+		--original-filename burrowscope.exe --copyright "Copyright 2026 HNY Labs LLC" --out cmd/$(BINARY)/rsrc
 
 # $(call cross_build,GOOS,GOARCH) builds dist/burrowscope-GOOS-GOARCH[.exe].
 # CGO is off, so every platform builds from any machine. Windows builds are
@@ -134,7 +144,7 @@ define linux_pkg
 	rm -rf $(DIST)/pkg/burrowscope-linux-$(1)
 	mkdir -p $(DIST)/pkg/burrowscope-linux-$(1)
 	cp $(DIST)/$(BINARY)-linux-$(1) $(DIST)/pkg/burrowscope-linux-$(1)/$(BINARY)
-	cp packaging/linux/burrowscope.desktop packaging/linux/INSTALL.txt $(DIST)/pkg/burrowscope-linux-$(1)/
+	cp packaging/linux/burrowscope.desktop packaging/linux/INSTALL.txt LICENSE.md notices/THIRD_PARTY_NOTICES.txt $(DIST)/pkg/burrowscope-linux-$(1)/
 	for s in 16 24 32 48 64 128 256 512; do \
 		install -Dm644 assets/icon/burrowscope-$$s.png $(DIST)/pkg/burrowscope-linux-$(1)/icons/$${s}x$$s/burrowscope.png; \
 	done
@@ -149,7 +159,7 @@ define mac_app
 	rm -rf $(DIST)/pkg/darwin-$(1)
 	mkdir -p $(DIST)/pkg/darwin-$(1)/BurrowScope.app/Contents/MacOS $(DIST)/pkg/darwin-$(1)/BurrowScope.app/Contents/Resources
 	install -m755 $(DIST)/$(BINARY)-darwin-$(1) $(DIST)/pkg/darwin-$(1)/BurrowScope.app/Contents/MacOS/BurrowScope
-	cp assets/icon/burrowscope.icns $(DIST)/pkg/darwin-$(1)/BurrowScope.app/Contents/Resources/
+	cp assets/icon/burrowscope.icns LICENSE.md notices/THIRD_PARTY_NOTICES.txt $(DIST)/pkg/darwin-$(1)/BurrowScope.app/Contents/Resources/
 	sed -e 's/@VERSION@/$(MAC_VERSION)/g' -e 's/@NAME@/BurrowScope/g' -e 's/@BUNDLE_ID@/net.hnylabs.burrowscope/g' packaging/macos/Info.plist > $(DIST)/pkg/darwin-$(1)/BurrowScope.app/Contents/Info.plist
 	rm -f $(DIST)/burrowscope-darwin-$(1)-app.zip
 	cd $(DIST)/pkg/darwin-$(1) && zip -qry ../../burrowscope-darwin-$(1)-app.zip BurrowScope.app

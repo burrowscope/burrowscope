@@ -33,6 +33,7 @@ import (
 	"github.com/burrowscope/burrowscope/internal/server"
 	"github.com/burrowscope/burrowscope/internal/version"
 	"github.com/burrowscope/burrowscope/internal/vsphere"
+	"github.com/burrowscope/burrowscope/notices"
 	"github.com/burrowscope/burrowscope/web"
 )
 
@@ -94,6 +95,7 @@ type options struct {
 	demo      bool
 	verbose   bool
 	version   bool
+	notices   bool
 	container bool
 }
 
@@ -109,6 +111,7 @@ func parseFlags(ed edition.Edition, args []string, stderr io.Writer) (options, e
 	fs.BoolVar(&o.demo, "demo", false, "start with demo data loaded")
 	fs.BoolVar(&o.verbose, "verbose", false, "log debug detail, including every HTTP request")
 	fs.BoolVar(&o.version, "version", false, "print the version and exit")
+	fs.BoolVar(&o.notices, "notices", false, "print the third-party notices (the licenses of the software built into BurrowScope) and exit")
 	fs.BoolVar(&o.container, "container", false, "run inside a container: listen on all of the container's interfaces at the -addr port, and don't open a browser (refused outside a container)")
 	fs.Usage = func() {
 		fmt.Fprintf(stderr, "Usage: burrowscope [flags]\n\nStarts BurrowScope and opens it in your default browser.\n")
@@ -137,6 +140,10 @@ func run(ctx context.Context, ed edition.Edition, args []string, stdout, stderr 
 	if opts.version {
 		fmt.Fprintf(stdout, "burrowscope %s %s (%s)\n", ed.Name, version.Version, version.Commit)
 		return nil
+	}
+	if opts.notices {
+		_, err := io.WriteString(stdout, notices.Text)
+		return err
 	}
 
 	level := slog.LevelInfo

@@ -17,6 +17,7 @@ import (
 
 	"github.com/burrowscope/burrowscope/edition"
 	"github.com/burrowscope/burrowscope/inventory"
+	"github.com/burrowscope/burrowscope/notices"
 	"github.com/burrowscope/burrowscope/report"
 )
 
@@ -28,6 +29,9 @@ func TestBuildFree(t *testing.T) {
 	}
 	if sum.Views < 20 {
 		t.Errorf("views: %d", sum.Views)
+	}
+	if b, _ := os.ReadFile(filepath.Join(out, "third-party-notices.txt")); string(b) != notices.Text {
+		t.Error("third-party-notices.txt missing or not the program's notices")
 	}
 	idx, _ := os.ReadFile(filepath.Join(out, "index.html"))
 	if !strings.Contains(string(idx), `<meta name="robots" content="noindex">`) || !strings.Contains(string(idx), `demo.js`) {

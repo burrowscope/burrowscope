@@ -1,0 +1,9 @@
+BurrowScope
+Copyright 2026 HNY Labs LLC, d/b/a BurrowScope.
+
+BurrowScope is licensed under the Functional Source License, Version 1.1,
+ALv2 Future License (FSL-1.1-ALv2):
+https://github.com/burrowscope/burrowscope/blob/main/LICENSE.md
+
+It includes the following third-party software, each under its own
+license, reproduced below as its terms require.

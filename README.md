@@ -58,6 +58,7 @@ Then enter your vCenter (or ESXi) address and a read-only account — or click
 | `-addr 127.0.0.1:PORT` | Loopback address and port. Non-loopback addresses are refused. Without it, BurrowScope picks a random free port, different each run (7600 with `-container`) |
 | `-verbose` | Debug logging, including each HTTP request |
 | `-version` | Print the version |
+| `-notices` | Print the third-party notices: the licenses of the software built into BurrowScope (also the footer's **Licenses**) |
 | `-container` | Inside a container only: listen on the container's network at the `-addr` port (7600 by default), no browser (the image sets it) |
 
 ### In a container
@@ -103,4 +104,9 @@ next: [burrowscope.com/roadmap](https://burrowscope.com/roadmap/).
 [FSL-1.1-ALv2](LICENSE.md) (Functional Source License, Apache 2.0 future
 license). Use it for anything except building a competing commercial
 product; each release becomes Apache 2.0 two years after it ships.
-BurrowScope Pro is a separate, paid edition under its own terms.
+BurrowScope Pro is a separate, paid edition under its own terms. The
+third-party software built into BurrowScope, and its licenses, are listed in
+[notices/THIRD_PARTY_NOTICES.txt](notices/THIRD_PARTY_NOTICES.txt).
+
+VMware, vSphere, vCenter and ESXi are trademarks of Broadcom. RVTools is a
+trademark of its owner. BurrowScope is not affiliated with either.

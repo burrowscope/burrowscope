@@ -1,4 +1,7 @@
 BurrowScope for Linux
+Copyright 2026 HNY Labs LLC, d/b/a BurrowScope. Licensed under
+FSL-1.1-ALv2 (LICENSE.md); the software built into it is listed, with its
+licenses, in THIRD_PARTY_NOTICES.txt (also: ./burrowscope -notices).
 
 Run it from this folder (the one the archive unpacked into):  ./burrowscope
 

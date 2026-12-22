@@ -36,6 +36,7 @@ import (
 	"github.com/burrowscope/burrowscope/internal/logbuf"
 	"github.com/burrowscope/burrowscope/internal/server"
 	"github.com/burrowscope/burrowscope/internal/version"
+	"github.com/burrowscope/burrowscope/notices"
 	"github.com/burrowscope/burrowscope/web"
 )
 
@@ -442,7 +443,8 @@ func copyApp(out string, ed edition.Edition) error {
 			return err
 		}
 	}
-	return nil
+	// The footer's Licenses button opens this, as in the app.
+	return write(filepath.Join(out, "third-party-notices.txt"), []byte(notices.Text))
 }
 
 // write saves a site file. The site is public sample data that a web

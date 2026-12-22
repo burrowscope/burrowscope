@@ -25,6 +25,7 @@ import (
 	"github.com/burrowscope/burrowscope/edition"
 	"github.com/burrowscope/burrowscope/internal/version"
 	"github.com/burrowscope/burrowscope/inventory"
+	"github.com/burrowscope/burrowscope/notices"
 	"github.com/burrowscope/burrowscope/report"
 )
 
@@ -174,6 +175,7 @@ func TestRunEarlyExits(t *testing.T) {
 		out, inErr string
 	}{
 		{[]string{"-version"}, "", "burrowscope Free " + version.Version + " (" + version.Commit + ")\n", ""},
+		{[]string{"-notices"}, "", notices.Text, ""},
 		{[]string{"-help"}, "", "", "Usage: burrowscope [flags]"},
 		{[]string{"-nope"}, "flag provided but not defined: -nope", "", "Usage: burrowscope [flags]"},
 		{[]string{"-demo=maybe"}, `invalid boolean value "maybe" for -demo`, "", ""},
